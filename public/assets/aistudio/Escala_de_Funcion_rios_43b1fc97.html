@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Escala de Funcionários</title>
+<meta name="claude:search" content="Aplicativo para criar e gerenciar escalas de trabalho de funcionários. Define regimes como 6x1 e 5x2 (inclusive trocando no meio do mês), mínimo de pessoas por dia e regras próprias, gera as melhores escalas automaticamente e permite editar cada célula. Parecido com planilha de escala ou gerador de turnos.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb"><meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{--bg:#f6f7f9;--fg:#1c2430;--mu:#667085;--cd:#fff;--bd:#d9dee5;--ac:#2563eb;--bad:#d92d20;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12161c;--fg:#e8ecf1;--mu:#98a2b3;--cd:#1b222b;--bd:#2d3643;--ac:#6ea0ff;--bad:#ff6b5e}}
+:root[data-theme="dark"]{--bg:#12161c;--fg:#e8ecf1;--mu:#98a2b3;--cd:#1b222b;--bd:#2d3643;--ac:#6ea0ff;--bad:#ff6b5e}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:12px}
+h1{font-size:19px;margin:4px 0 10px}h3{margin:14px 0 6px;font-size:15px}
+.card{background:var(--cd);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
+.tabs{display:flex;gap:6px;margin:8px 0;overflow-x:auto}
+button,select,input{font:inherit;color:var(--fg);background:var(--cd);border:1px solid var(--bd);border-radius:8px;padding:7px 10px;min-height:36px}
+button{cursor:pointer}button.p{background:var(--ac);border-color:var(--ac);color:#fff}
+.tabs button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+input[type=number]{width:64px}input[type=checkbox]{min-height:0;width:18px;height:18px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.mu{color:var(--mu);font-size:13px}
+.wrap{overflow-x:auto;border:1px solid var(--bd);border-radius:10px;background:var(--cd)}
+table{border-collapse:collapse;font-size:12px}
+th,td{border:1px solid var(--bd);text-align:center;padding:0;min-width:40px;height:32px}
+th{background:var(--bg);font-weight:600}
+th.n,td.n{position:sticky;left:0;z-index:2;background:var(--cd);min-width:92px;max-width:92px;text-align:left;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+th.n{background:var(--bg)}
+.dom{color:var(--bad)}.sg{border-left:3px solid var(--ac)}
+td.c{cursor:pointer;color:#222;user-select:none;position:relative}
+td.c i{position:absolute;right:1px;top:1px;width:5px;height:5px;border-radius:50%;background:#222;opacity:.55}
+.bad{color:var(--bad);font-weight:700}
+.chips{display:flex;gap:6px;flex-wrap:wrap}.chips button.on{border-color:var(--ac);box-shadow:0 0 0 2px var(--ac) inset}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:20px;z-index:9}
+</style></head><body><main>
+<h1>📅 Escala de Funcionários</h1><div id="app"></div></main>
+<script>
+let S,cands=[],sel=-1,tab='e',brush='',toast='',cxv='';
+const KEY='escalaPWA1',DW=['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'],$=s=>document.querySelector(s);
+try{const mf={name:'Escala de Funcionários',short_name:'Escala',display:'standalone',start_url:location.href.split('#')[0],background_color:'#ffffff',theme_color:'#2563eb'};
+const l=document.createElement('link');l.rel='manifest';l.href=URL.createObjectURL(new Blob([JSON.stringify(mf)],{type:'application/manifest+json'}));document.head.appendChild(l)}catch(e){}
+function load(){try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){S=null}
+if(!S)S={nid:7,ym:new Date().toISOString().slice(0,7),months:{},emps:['Ana','Bruno','Carla','Diego','Elisa','Felipe'].map((n,i)=>({id:i+1,name:n,fixed:-1})),
+shifts:[{c:'T',n:'Trabalho',col:'#cfe3ff',w:1},{c:'F',n:'Folga',col:'#ffd6d6',w:0},{c:'FE',n:'Férias',col:'#d4f1c8',w:0},{c:'AT',n:'Atestado',col:'#fff0b0',w:0}]}
+if(!S.scales){S.scales=[{id:1,name:'Geral',emps:S.emps,months:S.months,shifts:S.shifts}];S.cur=0}
+if(!S.dom)S.dom={sel:'',h730:'2,4,5,7,11,15,20,25,28,30,31',rap:'1-6,27-30',max:1,mode:'rod',b:{}};
+if(!S.seed1){const d=S.scales;if(d.length===1&&d[0].name==='Geral'&&!Object.keys(d[0].months).length&&d[0].emps.map(e=>e.name).join()==='Ana,Bruno,Carla,Diego,Elisa,Felipe')S.scales=[];seedAdd();S.seed1=1;S.cur=0}
+bind()}
+function bind(){const c=S.scales[S.cur];c.hors=c.hors||[];c.cxs=c.cxs||{on:0,tot:31,rap:'',pref:'',minr:0};S.cxs=c.cxs;S.emps=c.emps;S.months=c.months;S.shifts=c.shifts;S.hors=c.hors;S.reg=c.reg}
+const save=()=>{cloudSave()};
+const ymv=()=>S.ym.split('-').map(Number);
+const dim=()=>{const[y,m]=ymv();return new Date(y,m,0).getDate()};
+const dowOf=d=>{const[y,m]=ymv();return new Date(y,m-1,d).getDay()};
+function M(){const k=S.ym;if(!S.months[k]){const ks=Object.keys(S.months).filter(x=>x<k).sort(),p=ks.length?S.months[ks[ks.length-1]]:null,g=p?p.seg[p.seg.length-1]:(S.reg||{w:6,o:1});S.months[k]={seg:[{a:1,b:dim(),w:g.w,o:g.o}],min:p?p.min.slice():[1,2,2,2,2,2,2],maxc:p?p.maxc:0,maxdom:p?p.maxdom:0,pairs:p?p.pairs:true,rot:p?p.rot:undefined,ff:p?p.ff:0,cells:{},locks:{}}}return S.months[k]}
+const sh=c=>S.shifts.find(s=>s.c===c),isW=c=>!!(sh(c)&&sh(c).w);
+const Wc=()=>(S.shifts.find(s=>s.w)||{c:'T'}).c,Oc=()=>(S.shifts.find(s=>!s.w)||{c:'F'}).c;
+const segAt=(m,d)=>m.seg.find(s=>d>=s.a&&d<=s.b)||m.seg[m.seg.length-1];
+function attempt(m,D){const E=S.emps,n=E.length,W=Wc(),O=Oc(),rows=E.map(()=>[]),use=E.map(()=>({}));
+const cw=Array(n).fill(0),co=Array(n).fill(0),of=Array(n).fill(0),dom=Array(n).fill(0);let exp=Array(n).fill(0);
+for(let d=1;d<=D;d++){const sg=segAt(m,d),rate=sg.o/(sg.w+sg.o),mc=m.maxc||sg.w,dw=dowOf(d);exp=exp.map(x=>x+rate);
+const f=Array(n).fill(null),free=[];let work=0;
+E.forEach((e,i)=>{const lk=(m.locks[e.id]||{})[d-1];
+if(lk)f[i]=lk;else if(cw[i]>=mc||e.fixed===dw||((m.xr&&m.xr.dow[e.id])||[]).includes(dw)||(dw===0&&m.maxdom&&dom[i]>=m.maxdom))f[i]=O;else free.push(i)});
+f.forEach(c=>{if(c&&isW(c))work++});const gw={};E.forEach((e,i)=>{if(e.hor&&(f[i]?isW(f[i]):free.includes(i)))gw[e.hor]=(gw[e.hor]||0)+1});
+let can=work+free.length-m.min[dw];
+free.map(i=>{let s=exp[i]-of[i]+Math.random()*.9-.1;if(m.pairs&&sg.o>=2&&co[i]===1)s+=.9;if(cw[i]>=mc-1)s+=.3;return[i,s]})
+.sort((a,b)=>b[1]-a[1]).forEach(([i,s])=>{const g=E[i].hor;if(can>0&&s>=.5&&!ns(m,E,f,i)&&(!g||(gw[g]||0)>hmn(g))){f[i]=O;can--;if(g)gw[g]--}else f[i]=W});assignCodes(m,E,f,free,use);
+f.forEach((c,i)=>{rows[i].push(c);if(isW(c)){cw[i]++;co[i]=0;if(dw===0)dom[i]++}else{cw[i]=0;co[i]++;of[i]++}})}
+return rows}
+function score(m,D,rows){let p=0,fa=0;const by=[[],[],[],[],[],[],[]];
+for(let d=1;d<=D;d++){const dw=dowOf(d),c=rows.filter(r=>isW(r[d-1])).length;by[dw].push(c);if(c<m.min[dw])fa+=m.min[dw]-c;S.shifts.forEach(s=>{if(s.w&&s.mn){const k=rows.filter(r=>r[d-1]===s.c).length;if(k<s.mn)fa+=s.mn-k}});S.hors.forEach(h=>{if(h.mn){const k=S.emps.filter((e,j)=>e.hor===h.c&&isW(rows[j][d-1])).length;if(k<h.mn)fa+=h.mn-k}})}
+p+=fa*100;((m.xr&&m.xr.noSame)||[]).forEach(g=>{const ix=g.map(id=>S.emps.findIndex(e=>e.id===id)).filter(i=>i>=0);for(let d=0;d<D;d++)if(ix.filter(i=>!isW(rows[i][d])).length>1)p+=80});by.forEach(a=>{if(a.length){const mu=a.reduce((x,y)=>x+y)/a.length;a.forEach(v=>p+=(v-mu)**2*3)}});
+let ex=0;for(let d=1;d<=D;d++){const s=segAt(m,d);ex+=s.o/(s.w+s.o)}
+rows.forEach(r=>{p+=Math.abs(r.filter(c=>!isW(c)).length-ex)*12;let run=0;
+r.forEach((c,i)=>{if(isW(c)){run++;if(run>(m.maxc||segAt(m,i+1).w))p+=60}else run=0;
+if(m.pairs&&!isW(c)&&segAt(m,i+1).o>=2&&i>0&&i<r.length-1&&isW(r[i-1])&&isW(r[i+1]))p+=4})});
+return{p:Math.round(p),fa}}
+function gen(){const m=M(),D=dim();if(!S.emps.length)return;const L=[],seen={};
+for(let k=0;k<600;k++){const rows=ffs(m,attempt(m,D)),key=rows.map(r=>r.join(',')).join('|');if(seen[key])continue;seen[key]=1;L.push({rows,...score(m,D,rows)})}
+L.sort((a,b)=>a.p-b.p);cands=L.slice(0,S.nopt||5);apply(0)}
+function apply(i){const m=M(),c=cands[i];if(!c)return;sel=i;S.emps.forEach((e,j)=>m.cells[e.id]=c.rows[j].slice());assignCx(m,dim());save()}
+function stat(m,r){let off=0,run=0,mx=0,bad=false;r.forEach((c,i)=>{if(c&&isW(c)){run++;mx=Math.max(mx,run);if(run>(m.maxc||segAt(m,i+1).w))bad=true}else{run=0;if(c)off++}});return{off,mx,bad}}
+function cellClick(id,d){const m=M(),r=m.cells[id]=m.cells[id]||Array(dim()).fill('');
+if(brush==='_cx'){const v=cxv.trim();m.cxl=m.cxl||{};m.cxl[id]=m.cxl[id]||{};m.cx=m.cx||{};m.cx[id]=m.cx[id]||Array(dim()).fill('');if(v){m.cxl[id][d-1]=pad(v);m.cx[id][d-1]=pad(v)}else delete m.cxl[id][d-1];return}
+if(brush==='_u'){delete (m.locks[id]||{})[d-1];return}
+let c=brush;if(!c){const i=S.shifts.findIndex(s=>s.c===r[d-1]);c=S.shifts[(i+1)%S.shifts.length].c}
+r[d-1]=c;(m.locks[id]=m.locks[id]||{})[d-1]=c}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function rE(){const m=M(),D=dim();let h='<div class=card><div class=row><input type=month data-k=ym value="'+S.ym+'">';
+h+='<button class=p data-a=gen>⚙️ Gerar escala</button></div>';
+h+='<details><summary class=mu>Ferramentas de edição</summary><div class=row><button data-a=csv>Copiar CSV</button><button data-a=unlock>Limpar travas</button></div><div class=row><span class=mu>Pincel:</span><select data-k=brush><option value="">Alternar ao tocar</option>'+S.shifts.map(s=>`<option value="${s.c}"${brush===s.c?' selected':''}>${esc(s.c)} · ${esc(s.n)}</option>`).join('')+`<option value="_u"${brush==='_u'?' selected':''}>Destravar célula</option>${S.cxs.on?`<option value="_cx"${brush==='_cx'?' selected':''}>Definir caixa nº →</option>`:''}</select>${S.cxs.on?`<input id=cxb value="${esc(cxv)}" placeholder="Caixa" style="width:70px"><button data-a=cxg>Redistribuir caixas</button>`:''}</div>`;
+h+='</details>';if(cands.length)h+='<div class=mu>Escalas sugeridas: a 1ª é a melhor</div><div class=chips>'+cands.map((c,i)=>`<button data-a=pick data-i=${i} class="${i===sel?'on':''}">Opção ${i+1}${c.fa?' ⚠ '+c.fa+' falta(s)':' ✓'}</button>`).join('')+'</div>';
+h+='<p class=mu>Células editadas manualmente ficam travadas (•) e são mantidas ao gerar de novo.</p></div>';
+h+='<div class=wrap><table><tr><th class=n>Nome</th>'+(S.hors.length?'<th>HOR</th>':'');
+for(let d=1;d<=D;d++){const w=dowOf(d);h+=`<th class="${w?'':'dom'} ${m.seg.some(s=>s.a===d&&d>1)?'sg':''}">${d}<br><small>${DW[w][0]}</small></th>`}
+h+='<th>Folgas</th><th>Seq.</th></tr>';
+S.emps.forEach(e=>{const r=m.cells[e.id]||Array(D).fill('');const st=stat(m,r);h+=`<tr><td class=n>${esc(e.name)}</td>${S.hors.length?`<td><b>${esc(e.hor||'')}</b></td>`:''}`;
+for(let d=1;d<=D;d++){const c=r[d-1]||'',s=sh(c),lk=(m.locks[e.id]||{})[d-1],cx=S.cxs.on&&s&&s.w?(((m.cx||{})[e.id])||[])[d-1]||'':'',rp=cx&&cxT(cx)==='R';h+=`<td class="c ${m.seg.some(g=>g.a===d&&d>1)?'sg':''}" data-a=cell data-e=${e.id} data-d=${d} style="background:${rp?'#ffd699':s?s.col:'transparent'}">${esc(cx||c)}${lk?'<i></i>':''}</td>`}
+h+=`<td>${st.off}</td><td class="${st.bad?'bad':''}">${st.mx}</td></tr>`});
+h+='<tr><td class=n>Em serviço</td>'+(S.hors.length?'<td></td>':'');let tf=0;
+for(let d=1;d<=D;d++){const w=dowOf(d),c=S.emps.filter(e=>isW((m.cells[e.id]||[])[d-1])).length,b=c<m.min[w];if(b)tf++;h+=`<td class="${b?'bad':''}">${c}</td>`}
+h+='<td></td><td></td></tr>';const wk=S.shifts.filter(s=>s.w&&!s.x);
+if(wk.length>1)wk.forEach(s=>{h+=`<tr><td class=n title="${esc(s.n)}">${esc(s.c)}</td>${S.hors.length?'<td></td>':''}`;for(let d=1;d<=D;d++){const k=S.emps.filter(e=>(m.cells[e.id]||[])[d-1]===s.c).length,b=k<(s.mn||0);if(b)tf++;h+=`<td class="${b?'bad':''}">${k}</td>`}h+='<td></td><td></td></tr>'});
+S.hors.forEach(x=>{h+=`<tr><td class=n>${esc(x.c)}</td><td></td>`;for(let d=1;d<=D;d++){const w=dowOf(d),k=S.emps.filter(e=>e.hor===x.c&&isW((m.cells[e.id]||[])[d-1])).length,b=k<(x.mn||0);if(b)tf++;h+=`<td class="${b?'bad':''}">${k}</td>`}h+='<td></td><td></td></tr>'});
+h+='</table></div>';
+h+=`<p class="mu ${tf?'bad':''}">${tf?tf+' dia(s) abaixo do mínimo de pessoas (em vermelho).':'Cobertura mínima respeitada em todos os dias.'}</p>`;
+h+='<p class=mu>Regimes do mês: '+m.seg.map(s=>`dias ${s.a}–${s.b}: ${s.w}×${s.o}`).join(' · ')+'</p><p class=mu>Legenda: '+S.shifts.map(s=>`<b>${esc(s.c)}</b> ${esc(s.n)}${s.h?' ('+esc(s.h)+')':''}`).join(' · ')+'</p>';return h}
+const PRE={chk:['Checkout (operadoras)',[['CX','Caixa manhã','06:00-14:20',1,2,'#cfe3ff'],['CT','Caixa tarde','13:40-22:00',1,2,'#d9ccff'],['CR','Caixa rápido','08:00-16:20',1,1,'#ffe0b3']]],emb:['Checkout (embaladores)',[['EM','Embalador manhã','07:00-15:20',1,2,'#cfe3ff'],['ET','Embalador tarde','14:40-23:00',1,2,'#d9ccff']]],rep:['Reposição',[['RM','Repositor manhã','06:00-14:20',1,2,'#cfe3ff'],['RT','Repositor tarde','13:00-21:20',1,2,'#d9ccff']]],basic:['Básica (trabalha/folga)',[['T','Trabalho','',1,0,'#cfe3ff']],null,[],null,{w:6,o:1}],
+p52:['Fixa 5×2 (2 folgas por ciclo)',[['T','Trabalho','',1,0,'#cfe3ff']],null,[],null,{w:5,o:2}],
+d12:['12×36 (dia e noite)',[['D','Dia 12h','07:00-19:00',1,1,'#fff0b0'],['N','Noite 12h','19:00-07:00',1,1,'#d9ccff']],null,[],null,{w:1,o:1}],
+rot:['Turnos rotativos (manhã/tarde/noite)',[['M','Manhã','06:00-14:00',1,1,'#cfe3ff'],['TA','Tarde','14:00-22:00',1,1,'#ffe0b3'],['NO','Noite','22:00-06:00',1,1,'#d9ccff']],null,[],null,{w:5,o:2}],
+embe:['Checkout – embaladores (modelo Econômico)',[['T','Trabalha','',1,0,'#cfe3ff'],['T1','Trabalha 1','',1,0,'#d9ccff',1],['T2','Trabalha 2','',1,0,'#d9ccff',1]],[['F','Folga','',0,0,'#ffd6d6'],['FF','Folga feriado','',0,0,'#ffb3b3'],['FE','Férias','',0,0,'#d4f1c8'],['AT','Atestado','',0,0,'#fff0b0'],['AF','Afastado','',0,0,'#e0e0e0']],[['07:00','Entrada 07:00',0],['08:30','Entrada 08:30',0],['08:00','Aprendiz manhã 08:00',0],['11:00','Entrada 11:00',0],['11:30','Entrada 11:30',0],['14:00','Aprendiz tarde 14:00',0]],{on:1,tot:31,rap:'1-6,27-30',pref:'',minr:0,norap:1}],opf:['Checkout – operadoras fechamento (modelo Econômico)',[['T','Trabalha','',1,0,'#cfe3ff']],[['F','Folga','',0,0,'#ffd6d6'],['FF','Folga feriado','',0,0,'#ffb3b3'],['FE','Férias','',0,0,'#d4f1c8'],['AT','Atestado','',0,0,'#fff0b0']],[['11:00','Entrada 11:00',0],['11:30','Entrada 11:30',0],['07:00','Entrada 07:00',0],['LM','LM',0]],{on:1,tot:31,rap:'1-6,27-30',pref:'',minr:4}],ope:['Checkout – operadoras abertura (modelo Econômico)',[['T','Trabalha','',1,0,'#cfe3ff']],[['F','Folga','',0,0,'#ffd6d6'],['FF','Folga feriado','',0,0,'#ffb3b3'],['FE','Férias','',0,0,'#d4f1c8'],['AT','Atestado','',0,0,'#fff0b0']],[['06:55','Entrada 06:55',0],['08:30','Entrada 08:30',0],['07:00','Entrada 07:00',0],['LM','LM',0]],{on:1,tot:31,rap:'1-6,27-30',pref:'',minr:4}],econ:['Reposição (modelo Econômico)',[['T','Trabalho','',1,0,'#ffffff'],['T1','Trab. domingo 1','',1,0,'#cfe3ff',1],['T2','Trab. domingo 2','',1,0,'#cfe3ff',1],['T3','Trab. domingo 3','',1,0,'#cfe3ff',1]],[['F','Folga','',0,0,'#ffd6d6'],['FF','Folga feriado','',0,0,'#ffb3b3'],['C','Compensado','',0,0,'#ffe0b3'],['A','Atestado','',0,0,'#fff0b0'],['D','Declaração','',0,0,'#e8e8e8'],['BH','Banco de horas','',0,0,'#d9ccff'],['FE','Férias','',0,0,'#d4f1c8'],['AF','Afastado','',0,0,'#e0e0e0']],[['AB','Abertura',2],['FC','Fechamento',2],['I1','Intermediário 1',0],['I2','Intermediário 2',0]]],blank:['Em branco',[['T','Trabalho','',1,0,'#cfe3ff']]]};
+const hmn=h=>{const x=S.hors.find(z=>z.c===h);return x?x.mn||0:0};
+function ffs(m,rows){const n=m.ff||0;if(!n||!sh('FF'))return rows;const O=Oc();rows.forEach((r,j)=>{const lk=m.locks[S.emps[j].id]||{};r.map((x,i)=>i).filter(i=>r[i]===O&&!lk[i]).sort(()=>Math.random()-.5).slice(0,n).forEach(i=>r[i]='FF')});return rows}
+function imp(txt){const m=M(),D=dim(),hs=S.hors.map(x=>x.c);let n=0;
+txt.split('\n').forEach(l=>{const t=l.trim().split(/\s+/);if(t.length<2)return;let k=t.length;while(k>1&&sh(t[k-1]))k--;const codes=t.slice(k);let nm=t.slice(0,k),hor='';
+if(nm.length>1&&hs.includes(nm[nm.length-1]))hor=nm.pop();if(!codes.length&&!hor)return;const name=nm.join(' ');
+let e=S.emps.find(x=>x.name.toLowerCase()===name.toLowerCase());if(!e){e={id:S.nid++,name,fixed:-1};S.emps.push(e)}
+if(hor)e.hor=hor;const r=Array(D).fill('');codes.slice(0,D).forEach((c,i)=>r[i]=c);m.cells[e.id]=r;m.locks[e.id]={};r.forEach((c,i)=>{if(c)m.locks[e.id][i]=c});n++});return n}
+const rng=s=>{const o=[];(s||'').split(/[,;\s]+/).forEach(p=>{const q=p.match(/^(\d+)(?:-(\d+))?$/);if(q)for(let i=+q[1];i<=+(q[2]||q[1]);i++)o.push(i)});return o};
+const pad=n=>String(n).padStart(2,'0');
+const cxT=n=>{const x=+n;return rng(S.cxs.rap).includes(x)?'R':rng(S.cxs.pref).includes(x)?'P':'N'};
+function assignCx(m,D){const X=S.cxs;if(!X.on)return;m.cx={};m.cxl=m.cxl||{};
+const fx=new Set(S.emps.map(e=>+e.cxf).filter(Boolean)),use={},ru={},rap=rng(X.rap),pf=rng(X.pref),L=[];
+for(let i=1;i<=X.tot;i++)L.push({n:i,t:rap.includes(i)?'R':pf.includes(i)?'P':'N'});
+S.emps.forEach(e=>{use[e.id]={};ru[e.id]=0;m.cx[e.id]=Array(D).fill('')});
+for(let d=0;d<D;d++){const taken=new Set(),w=[];
+S.emps.forEach(e=>{if(!isW((m.cells[e.id]||[])[d]))return;const lk=(m.cxl[e.id]||{})[d];
+if(lk){m.cx[e.id][d]=lk;taken.add(+lk)}else if(e.cxf){m.cx[e.id][d]=pad(e.cxf);taken.add(+e.cxf)}else if(e.cxo!=='X')w.push(e)});
+let free=L.filter(c=>!taken.has(c.n)&&!fx.has(c.n)&&!(X.norap&&c.t==='R'));w.sort(()=>Math.random()-.5);
+const ok=(e,c)=>!e.cxo||(e.cxo==='R')===(c.t==='R'),give=(e,c)=>{m.cx[e.id][d]=pad(c.n);free=free.filter(x=>x!==c)},
+pick=(e,t)=>free.filter(c=>ok(e,c)&&(!t||c.t===t)).sort((a,b)=>(use[e.id][a.n]||0)-(use[e.id][b.n]||0)+(Math.random()-.5)*.9)[0];
+let need=Math.max(0,(X.minr||0)-[...taken].filter(n=>L[n-1]&&L[n-1].t==='R').length);
+w.slice().sort((a,b)=>ru[a.id]-ru[b.id]).forEach(e=>{if(need<=0)return;const c=pick(e,'R');if(c){give(e,c);need--}});
+w.forEach(e=>{if(m.cx[e.id][d])return;const c=pick(e);if(c)give(e,c)});
+S.emps.forEach(e=>{const c=m.cx[e.id][d];if(c){use[e.id][+c]=(use[e.id][+c]||0)+1;if(cxT(c)==='R')ru[e.id]++}})}}
+const sundays=()=>{const a=[];for(let d=1;d<=dim();d++)if(dowOf(d)===0)a.push(d);return a};
+const curSun=()=>{const s=sundays();return s.includes(+S.dom.sel)?+S.dom.sel:s[0]};
+const dkey=d=>S.ym+'-'+pad(d);
+const nameOf=k=>{const[si,id]=k.split(':').map(Number),sc=S.scales[si],e=sc&&sc.emps.find(x=>x.id===id);return e?e.name:'?'};
+function people(role,dd){const a=[],D=dim();S.scales.forEach((sc,si)=>{if(sc.role!==role)return;const mm=sc.months[S.ym];if(!mm)return;sc.emps.forEach(e=>{if(e.cxo==='X')return;const cell=k=>sc.shifts.find(x=>x.c===(mm.cells[e.id]||[])[k-1]),s=cell(dd);if(!s||!s.w)return;let fo='***';
+for(let k=dd+1;k<=Math.min(dd+7,D);k++){const q=cell(k);if(q&&!q.w&&q.c!=='FE'&&q.c!=='AF'){fo=pad(k)+'/'+pad(ymv()[1]);break}}
+a.push({k:si+':'+e.id,name:e.name,cxf:+e.cxf||0,cxo:e.cxo||'',fo})})});return a}
+function domGen(dd){const D=S.dom,dk=dkey(dd),OP=people('op',dd),EM=people('em',dd);
+if(!OP.length&&!EM.length){say('Em Setores, marque quais escalas são Operadoras e Embaladores.');return}
+const tot=Math.max(0,...S.scales.filter(s=>s.role==='op').map(s=>s.cxs?+s.cxs.tot:0))||31,H=rng(D.h730),rapl=rng(D.rap);
+const cnt7={},cuse={},puse={};Object.keys(D.b).filter(k=>k<dk).forEach(k=>{const b=D.b[k];b.rows.concat(b.ext||[]).forEach(r=>{if(r.h==='7:30'&&k.slice(0,7)===dk.slice(0,7))[r.o,r.e].forEach(x=>{if(x)cnt7[x]=(cnt7[x]||0)+1});if(r.o){cuse[r.o+'|'+r.n]=(cuse[r.o+'|'+r.n]||0)+1;if(r.e)puse[r.o+'|'+r.e]=(puse[r.o+'|'+r.e]||0)+1}})});
+const rows=[];for(let n=1;n<=tot;n++)rows.push({n,o:'',e:'',h:H.includes(n)?'7:30':'8:00'});
+const fixed=OP.filter(p=>p.cxf&&rows[p.cxf-1]);fixed.forEach(p=>rows[p.cxf-1].o=p.k);
+const sc=p=>(D.max&&(cnt7[p.k]||0)>=D.max?1000:0)+(D.mode==='rod'?(cnt7[p.k]||0)*10:0)+Math.random()*5;
+const ok=(p,n)=>!p.cxo||(p.cxo==='R')===rapl.includes(n);
+const fill=(rs,ps)=>{ps=ps.slice();rs.sort(()=>Math.random()-.5).forEach(r=>{const c=ps.filter(p=>ok(p,r.n)),cs=c.length?c:ps;if(!cs.length)return;cs.sort((a,b)=>(cuse[a.k+'|'+r.n]||0)-(cuse[b.k+'|'+r.n]||0)+(Math.random()-.5)*.9);const p=cs[0];r.o=p.k;ps.splice(ps.indexOf(p),1)});return ps};
+const rest=OP.filter(p=>!fixed.includes(p)).sort((a,b)=>sc(a)-sc(b)),r7=rows.filter(r=>!r.o&&r.h==='7:30'),r8=rows.filter(r=>!r.o&&r.h!=='7:30');
+let lo=fill(r7,rest.slice(0,r7.length)).concat(fill(r8,rest.slice(r7.length)));
+const filled=rows.filter(r=>r.o),f7=filled.filter(r=>r.h==='7:30').length,ems=EM.slice().sort((a,b)=>sc(a)-sc(b)),n7=Math.round(ems.length*f7/(filled.length||1));
+const fe=(rs,ps)=>{rs=rs.filter(r=>r.o).sort(()=>Math.random()-.5).slice(0,ps.length);ps=ps.slice();rs.forEach(r=>{ps.sort((a,b)=>(puse[r.o+'|'+a.k]||0)-(puse[r.o+'|'+b.k]||0)+(Math.random()-.5)*.9);r.e=ps.shift().k});return ps};
+const le=fe(rows.filter(r=>r.h==='7:30'),ems.slice(0,n7)).concat(fe(rows.filter(r=>r.h!=='7:30'),ems.slice(n7)));
+const ext=[];for(let i=0;i<Math.max(lo.length,le.length);i++)ext.push({n:'',o:lo[i]?lo[i].k:'',e:le[i]?le[i].k:'',h:'8:00'});
+D.b[dk]={rows,ext};save()}
+function rD(){const D=S.dom,sd=curSun(),b=D.b[dkey(sd)],OP=people('op',sd),EM=people('em',sd),mo=pad(ymv()[1]);
+let h=`<div class=card><div class=row><select data-k=dsel>${sundays().map(d=>`<option value=${d}${d===sd?' selected':''}>Domingo ${pad(d)}/${mo}</option>`).join('')}</select><button class=p data-a=dgen>Gerar este domingo</button><button data-a=dall>Gerar todos os domingos</button></div><p class=mu>Neste domingo: ${OP.length} operadoras e ${EM.length} embaladores escalados para trabalhar. Eles vêm das escalas marcadas como Operadoras e Embaladores na aba Setores.</p><div class=row><label>Caixas que abrem 7:30 <input data-k=dh7 value="${esc(D.h730)}" style="width:200px"></label><label>Caixas rápidos <input data-k=drap value="${esc(D.rap)}" style="width:120px"></label></div><div class=row><label>Máx. de vezes às 7:30 por pessoa no mês <input type=number min=0 data-k=dmax value=${D.max}></label><label>Modo <select data-k=dmode><option value=rod>Rodízio: quem teve menos 7:30 vai primeiro</option><option value=ale${D.mode==='ale'?' selected':''}>Aleatório</option></select></label></div><p class=mu>Com limite 1, ninguém repete 7:30 no mês enquanto houver quem ainda não foi. 0 = sem limite. Quem tem Caixa fixo (ex.: 31, padaria) fica nele, e o horário segue a lista acima.</p></div>`;
+if(!b)return h+'<p class=mu>Ainda não há escala gerada para este domingo.</p>';
+const opt=(L,v)=>'<option value="">—</option>'+L.map(p=>`<option value="${p.k}"${p.k===v?' selected':''}>${esc(p.name)}</option>`).join(''),fo=k=>{const p=OP.concat(EM).find(x=>x.k===k);return p?p.fo:''};
+const all=b.rows.concat(b.ext||[]);h+='<div class=wrap><table><tr><th>Cx</th><th>Operadora</th><th>Folga</th><th>Embalador</th><th>Folga</th><th>Hora</th></tr>';
+all.forEach((r,i)=>{h+=`<tr style="${r.h==='7:30'?'background:#dff0a0;color:#222':''}"><td><b>${r.n?pad(r.n):'—'}</b></td><td><select data-k=doo data-i=${i} style="min-width:150px">${opt(OP,r.o)}</select></td><td>${fo(r.o)}</td><td><select data-k=doe data-i=${i} style="min-width:150px">${opt(EM,r.e)}</select></td><td>${fo(r.e)}</td><td><select data-k=doh data-i=${i}><option>7:30</option><option${r.h==='8:00'?' selected':''}>8:00</option></select></td></tr>`});
+h+='</table></div>';const c7={};Object.keys(D.b).filter(k=>k.slice(0,7)===S.ym).forEach(k=>D.b[k].rows.concat(D.b[k].ext||[]).forEach(r=>{if(r.h==='7:30')[r.o,r.e].forEach(x=>{if(x)c7[x]=(c7[x]||0)+1})}));
+const l=Object.keys(c7).map(k=>nameOf(k)+' ×'+c7[k]);return h+`<p class=mu>Vezes às 7:30 no mês (domingos gerados): ${l.length?esc(l.join(', ')):'nenhuma'}</p>`}
+const SEED=[
+['Repositores (Loja)','econ','',`ADILSON GARCIA DA SILVA|AB
+AMADEU DO SOCORRO LIMA E SILVA|AB
+AUGUSTO DOS SANTOS CASTRO|FC
+DIEGO PANTOJA MORAES|AB
+EDUARDO HENRIQUE DA SILVA DE AZEVEDO|FC
+ELIEZER FREITAS DOS SANTOS|AB
+ELISON MATEUS DA CRUZ|FC
+ERICK HENRIQUE F DOS SANTOS|AB
+EULALIA ANA CARMO DOS SANTOS|AB
+EZEQUIEL CORDEIRO DA SILVA|AB
+FAGNER ALMEIDA PINHEIRO|FC
+FELIPE TAYAN DOS SANTOS SOUSA|AB
+FRANCISCO FELIPE DO AMARAL ROSA|AB
+GABRIEL RAMOS MARINHO|AB
+GILMAR PEREIRA DOS ANJOS|FC
+GIVANILDO SENA DOS SANTOS|AB
+GUIBSON WILLIAN G DOS SANTOS|FC
+HERSON DONER ANDRADE DA SILVA|I1
+HUMBERTO ROBSON DA S FERREIRA|FC
+ISAIAS DA COSTA BELEM JUNIOR|AB
+JOHNNEY LEVY DA SILVA PEREIRA|FC
+JHONATAM FELIX FERREIRA DOS SANTOS|FC
+JONAS MARTIRES DOS SANTOS|AB
+KAUAN ANTONIO NOBRE TAVARES|AB
+LUIZ FERNANDO MACHADO FURTADO|FC
+LUIS FERNANDO MELO DOS SANTOS|FC
+LEONARDO JUNIOR M RIBEIRO|AB
+LILIANI BALIEIRO SILVA|FC
+LUIZ ALBERTO LOPES C JUNIOR|FC
+MADSON FERNANDO DA LUZ MOURA|FC
+MARCELO PAES FERREIRA|AB
+MARCOS VINICIUS MARTINS DANTAS|AB
+MAURICIO DE VASCONCELOS LEAO|FC
+MAYCON PONTES DA SILVA|AB
+NELSON GOMES DA CRUZ|FC
+NILSON SANTOS DOS SANTOS|AB
+OTAVIO JUNIOR CORREA DE LIMA|FC
+RAFAEL DE JESUS OLIVEIRA NEVES|FC
+RAILSON BARBOSA LIMA|AB
+RODRIGO FERNANDES FALCAO TEIXEIRA|FC
+ROMULO TRINDADE DE ALMEIDA|AB
+RAFAEL BRITO|FC
+TARCISO CARLOS DE MORAES REIS|
+TATIANA DE NAZARE FEIO MAIA|AB
+TIAGO BARBOSA DE PAULA|FC
+VANESSA VIEIRA MACEDO|AB
+VANDERLEY HENRIQUE DOS SANTOS|AB
+WENDEL CARLOS S DOS SANTOS|AB`],
+['Operadoras – Abertura','ope','op',`DAYANE LEAL|06:55
+ELIS DE OLIVEIRA|06:55
+LEIA CORREA|06:55
+LIENE SOARES|06:55
+NAZIA M ALMEIDA|06:55
+ARTEMIZA SOARES|06:55
+JOSILENE FREITAS P|06:55
+IZELIANE BARBOSA|06:55
+ALBA LUCIA|06:55
+WALDILENE LOBET|06:55
+VALDINEIA MOTA|06:55
+LUCILENE C DA SILVA|06:55
+RAQUEL ALMEIDA S|06:55
+DAYANNE CRISTINA|06:55
+ELAINE CRISTINA|06:55
+MAIARA CRISTINA|06:55
+JOSENIRA DE PAULA|06:55
+LEIDE HELENA|07:00
+JHOYCE MENDES|08:30
+Mª. SORAIA|08:30
+TATIANE MOIA|08:30
+ROSIANE VIEIRA|08:30
+AMANDA SILVA|08:30
+EDUARDA CAROLINA|08:30
+EWELLEN ESPINDOLA|08:30
+RIKELME MORAES|08:30
+BIANCA ELEXANDRA|08:30
+PAMELA PATRICIA|08:30
+ANA ROSA|08:30`],
+['Operadoras – Fechamento','opf','op',`RAFAELA CAPELA|11:00
+JORGIANA M|11:00
+RAISSA ESP STO|11:00
+JAQUELINE B|11:00
+ANA LÚCIA|11:00
+ESTEFFANY MARTINS|11:00
+CAMILA SOUZA|11:00
+AGATHA JAMILLY|11:00
+ANA BEATRIZ|11:00
+LUCIANE R TEIXEIRA|11:00
+CLEIDE M.|11:00
+JULIANA SANTOS|11:00
+RENATA DANIELE|11:00
+ZENILA PANTOJA|11:00
+RAYSSA BRAGA|11:00
+BEATRIZ AMARAL|11:00
+RAFAELA PANTOJA|11:00
+LUZIA LEÃO|11:30
+LAENE PANTOJA|11:30
+DENISE MATIAS|11:30
+ROSIANE SANTOS|11:30
+THAYSSA PEREIRA|11:30
+BEATRIZ RODRIGUES|11:30
+MAYARA SOARES|11:30
+LIDIANA SILVA|11:30
+GABRIELLA MORAES|11:30
+LILIANE OLIVEIRA|11:30
+ADRIELLE CAROLINE|11:30
+ARIELI SANTANA|11:30
+ANA GABRIELLY PASCOAL|11:30
+JUZENE PINHEIRO|11:30
+FABINE CASTILHO|11:30
+MARNUZA TIANI|11:30
+RAFAELA ALMEIDA|07:00|31
+SHIRLENE OLIVEIRA|11:00|31`],
+['Embaladores','embe','em',`ALAN CONC|07:00
+HAILTON PONTES|07:00
+JOSE ARTUR|07:00
+LUCIANO RODRIGO|07:00
+RICARDO DO NASCIM.|07:00
+RAFAEL DA SILVA B|07:00
+AURELIO P DA SILVA|07:00
+ALDO TAVARES|07:00
+ROGERIO CARDOSO|07:00
+ARLISON RODRIGUES|07:00
+RHUAN ALESSANDRO|07:00
+JOEL DOS ANJOS C|07:00
+EWERSON KAYKY|08:30
+BRUNO HENRIQUE|08:30
+ILPABLO ALBINO|08:30
+ANDREY ROCHA G|08:30
+HAMILTON COELHO|08:30
+HELBER DA SILVA|08:30
+SAMUEL SALES|08:30
+JOSE EDUARDO|08:30
+LUCAS SANTOS|08:00
+NAZARENO DE JESUS|08:00
+DOUGLAS S.SILVA|11:00
+JUAN CARLOS|11:00
+LEANDRO VELOSO|11:00
+TALLES|11:00
+FABIANO FIGUEIRA|11:00
+FABRIZIO LOBATO|11:00
+ANTONIO CARLOS|11:00
+UESLEI COSTA|11:00
+LUIZ COSTA|11:00
+ERISON SILVA|11:00
+SAMUEL PANTOJA|11:00
+KLEBERSON CARVALHO|11:30
+FERNANDO DA SILVA|11:30
+ALEXANDRER MARINHO|11:30
+HEMERSON YRLAN|11:30
+VICTOR CRISTIANO|11:30
+LUAN COELHO|11:30
+VINICIUS LOBATO|11:30
+LUCAS ANDRE|11:30
+LUIZ HENRIQUE|11:30
+THIAGO COELHO|11:30
+FERNANDO EXPEDITO|11:30
+LUCAS GABRIEL|11:30
+RONILDO FURTADO|11:30
+HIAGO COSTA|11:30
+CLEYSON VIANA|08:00||X
+PAULO SERGIO|08:00||X
+CAUAN|08:00||X
+EDIDAVYSON ALMEIDA|08:00||X
+THIAGO RANGEU|08:00||X
+CALEBE AUGUSTO|14:00||X
+CAYKE VERON|14:00||X
+DAVID OLIVEIRA|14:00||X
+PEDRO ADRIEL|14:00||X
+ANDREY COSTA|14:00||X
+ROGER SANTANA|14:00||X
+JOSE ARTUR (aprendiz)|14:00||X
+MATEUS NEVES|14:00||X`]];
+function mkScale(key,name,role,txt){const p=PRE[key];return{id:Date.now()+Math.random(),name,role,reg:p[5]?{...p[5]}:undefined,cxs:p[4]?{...p[4]}:{on:0,tot:31,rap:'',pref:'',minr:0},months:{},hors:(p[3]||[]).map(a=>({c:a[0],n:a[1],mn:a[2]})),shifts:p[1].concat(p[2]||OFF).map(a=>({c:a[0],n:a[1],h:a[2],w:a[3],mn:a[4],col:a[5],x:a[6]||0})),emps:txt.trim().split('\n').map(l=>{const[n,h,f,o]=l.split('|');return{id:S.nid++,name:n.trim().replace(/\s+/g,' '),fixed:-1,hor:h||'',cxf:f?+f:'',cxo:o||''}})}}
+function seedAdd(){SEED.forEach(x=>{if(!S.scales.some(s=>s.name===x[0]))S.scales.push(mkScale(x[1],x[0],x[2],x[3]))})}
+function genAll(){const c=S.cur;S.scales.forEach((s,i)=>{S.cur=i;bind();if(S.emps.length)gen()});S.cur=c;bind();cands=[];sel=-1}
+let UID=null,UNAME='',DB=null,SMP=null,CL={},cloudReady=false,cst=0,READY=false,FAIL=0,OWN=false,ENTERED=false,SAV='salvo ✓';
+const setSv=t=>{SAV=t;const e=$('#sv');if(e)e.textContent=t};
+function fresh(){S={nid:1,ym:nowK(),months:{},seed1:1,seen:0,dom:{sel:'',h730:'2,4,5,7,11,15,20,25,28,30,31',rap:'1-6,27-30',max:1,mode:'rod',b:{}},cur:0,scales:[{id:1,name:'Minha escala',role:'',reg:{w:6,o:1},cxs:{on:0,tot:31,rap:'',pref:'',minr:0},months:{},hors:[],emps:[],shifts:PRE.basic[1].concat(OFF).map(a=>({c:a[0],n:a[1],h:a[2],w:a[3],mn:a[4],col:a[5],x:0}))}]};bind()}
+const LK='display:block;padding:11px;border-radius:8px;background:var(--ac);color:#fff;text-decoration:none;font-weight:600;margin:14px 0 8px';
+const loginScr=()=>`<div class=card style="max-width:420px;margin:8vh auto;text-align:center"><div style="font-size:42px">📅</div><h1>Escala de Funcionários</h1><p class=mu>Entre na sua conta para usar o app. Sua equipe, regras e escalas ficam salvas na sua conta.</p>${FAIL?'<p class=bad>Não foi possível carregar seus dados. Verifique a conexão e tente de novo.</p>':''}<a href="https://claude.ai/login" target="_blank" rel="noopener" style="${LK}">Entrar ou criar conta</a><p class=mu>Você pode entrar com Google ou e-mail.</p><button data-a=retry>Já entrei, continuar</button></div>`;
+const enterScr=()=>`<div class=card style="max-width:420px;margin:8vh auto;text-align:center"><div style="font-size:42px">📅</div><h1>Escala de Funcionários</h1><p>Olá${UNAME?', <b>'+esc(UNAME)+'</b>':''}! Você está conectado.</p><p class=mu>Seus dados são carregados da sua conta e salvos automaticamente.</p><button class=p data-a=enter style="width:100%;margin-top:10px">Continuar</button><p><a class=mu href="https://claude.ai/login" target="_blank" rel="noopener" style="color:var(--ac)">Entrar com outra conta</a></p></div>`;
+const ns=(m,E,f,i)=>((m.xr&&m.xr.noSame)||[]).some(g=>g.includes(E[i].id)&&g.some(id=>{const j=E.findIndex(e=>e.id===id);return j!==i&&j>=0&&f[j]&&!isW(f[j])}));
+const hsh=s=>{let h=0;for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return h};
+const nowK=()=>new Date().toISOString().slice(0,7);
+function quota(){if(!S.q||S.q.k!==nowK())S.q={k:nowK(),n:0};return S.q}
+async function initCloud(){if(typeof claude==='undefined'){READY=true;R();return}
+try{const u=await claude.use('user');if(u){UID=await u.id();try{OWN=await u.isOwner()}catch(e){}try{UNAME=(await u.me()).name||''}catch(e){}}}catch(e){}
+try{DB=await claude.use('db')}catch(e){}try{SMP=await claude.use('sample')}catch(e){}
+if(DB&&UID){try{await cloudLoad()}catch(e){FAIL=1}}READY=true;R()}
+async function cloudLoad(){const c=DB.collection('data/users/'+UID),s=await c.get(),m={};
+s.docs.forEach(d=>{try{m[d.id]=JSON.parse(d.data().j)}catch(e){}});
+if(m.meta){const mt=m.meta,sc=(mt.order||[]).map(k=>m[k]).filter(Boolean);if(sc.length){S.scales=sc;S.cur=Math.min(mt.cur||0,sc.length-1);S.ym=mt.ym||S.ym;S.nid=mt.nid||S.nid;S.dom=mt.dom||S.dom;S.nopt=mt.nopt;S.q=mt.q;S.aiC=mt.aiC;S.seen=mt.seen;S.seed1=1;bind();cloudReady=true;try{localStorage.removeItem(KEY)}catch(e){}return}}
+if(s.metadata.fromCache)throw 0;if(!OWN)fresh();cloudReady=true;cloudSave();try{localStorage.removeItem(KEY)}catch(e){}}
+function cloudSave(){if(!DB||!UID||!cloudReady)return;clearTimeout(cst);cst=setTimeout(async()=>{setSv('salvando…');try{const c=DB.collection('data/users/'+UID);
+const put=async(k,o)=>{const j=JSON.stringify(o);if(CL[k]===j)return;await c.doc(k).set({j});CL[k]=j},keys=S.scales.map(s=>'sc_'+String(s.id).replace(/\W/g,''));
+for(let i=0;i<keys.length;i++)await put(keys[i],S.scales[i]);
+await put('meta',{order:keys,cur:S.cur,ym:S.ym,nid:S.nid,dom:S.dom,nopt:S.nopt,q:S.q,aiC:S.aiC,seen:S.seen});
+for(const k of Object.keys(CL))if(k!=='meta'&&!keys.includes(k)){await c.doc(k).delete();delete CL[k]}setSv('salvo ✓')}catch(e){setSv('erro ao salvar')}},1500)}
+function hdr(){const lg=UID?`<span class=mu><b>${esc(UNAME||'Minha conta')}</b> · <span id=sv>${SAV}</span></span>`:`<a class=mu href="https://claude.ai/login" target="_blank" rel="noopener" style="color:var(--ac);font-weight:600">Entrar com Google ou e-mail</a>`;
+return '<div class=row style="justify-content:space-between"><select data-k=sc>'+S.scales.map((c,i)=>`<option value=${i}${i===S.cur?' selected':''}>${esc(c.name)}</option>`).join('')+'</select>'+lg+'</div>'}
+const welcome=()=>S.seen?'':`<div class=card style="border-color:var(--ac)"><h3>Bem-vindo! São 3 passos</h3><p class=mu><b>1. Equipe</b>: confira nomes e horários.<br><b>2. Regras</b>: escreva o que precisa, do seu jeito (opcional).<br><b>3. Escala</b>: toque em “Gerar escala”, escolha uma opção e ajuste tocando nas células.</p><button class=p data-a=seen>Entendi</button></div>`;
+function rM(){return `<div class=card><h3>Mais opções</h3><div class=row><button data-a=tab data-t=t>Turnos e horários</button><button data-a=tab data-t=x>Setores e escalas</button><button data-a=tab data-t=d>Escala de domingo</button><button data-a=help>Ver tutorial</button></div></div><div class=card><h3>Sua conta</h3><p class=mu>${UID?'Conectado como <b>'+esc(UNAME||'sua conta')+'</b>. Seus dados ficam salvos na nuvem, privados para você.':'Sem conta, os dados ficam só neste aparelho e as regras escritas ficam desativadas.'}</p>${UID?'':'<a class=mu href="https://claude.ai/login" target="_blank" rel="noopener" style="color:var(--ac);font-weight:600">Entrar com Google ou e-mail</a>'}</div>`}
+function rR2(){const m=M(),ok=!!(SMP&&UID&&DB),q=quota();
+return `<div class=card><h3>Regras da escala</h3><p class=mu>Escreva do seu jeito, uma por linha. Ex.: “Ana e Bruno não podem folgar no mesmo dia”, “Carla folga sempre aos domingos”, “do dia 14 em diante é 5x2”, “Diego de férias do dia 10 ao 20”.</p><textarea data-k=rtxt rows=5 placeholder="Digite suas regras aqui…" style="width:100%;background:var(--cd);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:8px;font:inherit">${esc(m.rtxt||'')}</textarea>${attBar('rules')}<div class=row><label class=mu>Opções por geração <select data-k=nopt>${[5,6,7,8,9,10].map(n=>`<option${(S.nopt||5)===n?' selected':''}>${n}</option>`).join('')}</select></label><button class=p data-a=gen>✨ Gerar escala</button></div><p class=mu>${ok?`IA gratuita: ${5-q.n} de 5 gerações neste mês. Só gasta uma quando as regras escritas mudam.`:'Entre na sua conta para usar regras escritas.'}</p>${m.rsum&&m.rsum.length?'<p class=mu>Regras aplicadas:</p><div class=chips>'+m.rsum.map(x=>`<span class=mu style="border:1px solid var(--bd);border-radius:14px;padding:3px 9px">${esc(x)}</span>`).join('')+'</div>':''}</div><details><summary class=mu>Ajustes e ferramentas (avançado)</summary><div class=row><button data-a=tab data-t=t>Turnos e horários</button><button data-a=tab data-t=x>Setores e escalas</button><button data-a=tab data-t=d>Escala de domingo</button><button data-a=help>Ver tutorial</button></div>${rR()}</details>`}
+async function genUI(){const m=M(),t=(m.rtxt||'').trim();let msg='';
+if((t&&hsh(t)!==m.rh)||ATT.rules.length){say('Interpretando suas regras…');const r=await aiRules(t,ATT.rules,'rules');if(r===true)ATT.rules=[];else msg=' Regras novas não aplicadas: '+r}
+gen();tab='e';say('Pronto! '+cands.length+' opções geradas.'+msg)}
+async function aiRules(t,files,kind){files=files||[];kind=kind||'rules';if(!(SMP&&UID&&DB))return'entre na sua conta para usar a IA.';
+const E=S.emps,imgs=files.filter(x=>x.type.startsWith('image/')),txts=files.filter(x=>!x.type.startsWith('image/')),key=files.length?0:hsh(kind+t+'|'+E.map(e=>e.name).join()+'|'+dim()+'|'+dowOf(1)+'|'+S.shifts.map(s=>s.c).join()+'|'+S.hors.map(h=>h.c).join());
+S.aiC=S.aiC||{};let j=key?S.aiC[key]:null;
+if(!j){const q=quota(),f=kind==='team'?'t':'n',lim=kind==='team'?10:5;q.t=q.t||0;if(q[f]>=lim)return kind==='team'?'seus 10 cadastros com IA deste mês acabaram.':'suas 5 gerações com IA deste mês acabaram.';
+let body=t.slice(0,2000),pdfI=[];for(const x of txts.slice(0,3)){try{if(/pdf/i.test(x.type)||/\.pdf$/i.test(x.name)){const r=await pdfRead(x);body+='\n[PDF '+x.name.slice(0,30)+']\n'+r.txt.slice(0,14000);pdfI=pdfI.concat(r.imgs);continue}body+='\n[Arquivo '+x.name.slice(0,30)+']\n'+(await x.text()).slice(0,6000)}catch(e){}}
+if(!body.trim()&&!imgs.length&&!pdfI.length)return'não consegui ler o arquivo, envie como imagem.';const o={modelTier:'quick'};if(imgs.length||pdfI.length){try{if(!(await SMP.limits()).images)return'imagens não são aceitas aqui, digite o texto.'}catch(e){return'imagens não são aceitas aqui.'}o.images=(await Promise.all(imgs.slice(0,3).map(shrink))).concat(pdfI).slice(0,3)}
+const P=`Extraia de texto, arquivos ou imagens de uma escala de trabalho os funcionários e as regras, em JSON. Responda SOMENTE com JSON, sem texto.\nFuncionários (use o número): ${E.map((e,i)=>(i+1)+'='+e.name).join(';')}\nTurnos: ${S.shifts.map(s=>s.c+(s.w?'(trabalha)':'')).join(',')}; horários: ${S.hors.map(h=>h.c).join(',')}\nMês: ${dim()} dias, dia 1 = dow ${dowOf(1)} (0=dom..6=sáb).\nChaves opcionais:\nemps:[{n:"Nome",h:"horário",cx:caixaFixo,r:"R|N|X"}] só funcionários NOVOS, numerados ${E.length+1}, ${E.length+2}… na ordem (r: R só caixas rápidos, N sem rápidos, X sem caixa; h, cx e r só se informados);\nseg:[[ini,fim,trabalha,folga]] regime por faixa de dias; min:[7 números dom..sáb] mínimo trabalhando; maxc:máx dias seguidos; maxdom:máx domingos; ff:folgas de feriado por pessoa;\noffDow:[[func,dow]] folga fixa no dia da semana; offDay:[[func,dia]]; code:[[func,ini,fim,"COD"]] período com código (ex. férias FE); work:[[func,dia]] deve trabalhar; noSame:[[f1,f2,..]] não folgam no mesmo dia; minHor:[["HOR",n]]; minShift:[["COD",n]]; shifts:[["COD","Nome","07:00-15:00",1,min]] novo turno (1=trabalha; 6º valor 1 = só marcação manual); hors:[["COD","Nome",mín]] horários fixos por pessoa; cx:{on:1,tot:N,rap:"1-6,27-30",pref:"",minr:N,norap:0} se as células trazem números de caixa. Se o anexo for uma escala pronta, deduza a estrutura: siglas da legenda (shifts; trabalha=1 só para dia trabalhado), horários (hors e emps.h), regime (seg), mínimos e uso de caixas (cx).\nConteúdo do usuário:\n${body}`;
+try{j=await SMP.json(P,o)}catch(e){return'não consegui interpretar agora, tente de novo.'}
+if(!j||typeof j!=='object'||Array.isArray(j))return'não entendi as regras.';
+q[f]++;save();if(key){S.aiC[key]=j;const ks=Object.keys(S.aiC);if(ks.length>6)delete S.aiC[ks[0]]}}
+try{applyRules(j,kind==='team',addEmps(j))}catch(e){return'não entendi o conteúdo.'}
+if(kind==='rules')M().rh=hsh(t);save();return true}
+function applyRules(j,mg,EL){const m=M(),E=EL||S.emps,D=dim(),id=i=>E[(+i)-1]?E[(+i)-1].id:null,nm=i=>E[(+i)-1]?E[(+i)-1].name.split(' ')[0]:'?',dy=x=>Math.max(1,Math.min(D,Math.round(+x)||1)),A=a=>Array.isArray(a)?a:[],xr=mg&&m.xr?m.xr:{dow:{},noSame:[]},sm=mg?(m.rsum||[]).slice():[];
+m.locks=m.locks||{};if(!mg){A(m.alk).forEach(([i,d])=>{if(m.locks[i])delete m.locks[i][d]});m.alk=[]}m.alk=m.alk||[];
+const lock=(i,d,c)=>{if(i){(m.locks[i]=m.locks[i]||{})[d-1]=c;m.alk.push([i,d-1])}};
+A(j.shifts).forEach(([c,n,h,w,mn,xm])=>{c=String(c||'').toUpperCase().slice(0,3);if(c&&!sh(c)){S.shifts.push({c,n:String(n||c),h:String(h||''),w:+w?1:0,mn:+mn||0,col:+w?'#cfe3ff':'#ffd6d6',x:+xm?1:0});sm.push('Novo turno '+c)}});
+A(j.hors).forEach(([c,n,mn])=>{c=String(c||'').trim().slice(0,8);if(c&&!S.hors.some(z=>z.c===c)){S.hors.push({c,n:String(n||c),mn:Math.max(0,+mn||0)});sm.push('Horário '+c)}});
+A(j.minShift).forEach(([c,n])=>{const s=sh(c);if(s){s.mn=Math.max(0,+n||0);sm.push(`Mín. ${c}: ${s.mn}`)}});
+A(j.minHor).forEach(([c,n])=>{const x=S.hors.find(z=>z.c===c);if(x){x.mn=Math.max(0,+n||0);sm.push(`Mín. horário ${c}: ${x.mn}`)}});
+A(j.offDay).forEach(([f,d])=>{lock(id(f),dy(d),Oc());sm.push(`${nm(f)} folga dia ${dy(d)}`)});
+A(j.code).forEach(([f,a,b,c])=>{if(sh(c)){for(let d=dy(a);d<=dy(b);d++)lock(id(f),d,c);sm.push(`${nm(f)}: ${c} dias ${dy(a)}–${dy(b)}`)}});
+A(j.work).forEach(([f,d])=>{lock(id(f),dy(d),Wc());sm.push(`${nm(f)} trabalha dia ${dy(d)}`)});
+A(j.offDow).forEach(([f,w])=>{const i=id(f);if(i&&w>=0&&w<=6){(xr.dow[i]=xr.dow[i]||[]).push(+w);sm.push(`${nm(f)} folga fixa: ${DW[w]}`)}});
+A(j.noSame).forEach(g=>{const a=A(g).map(id).filter(Boolean);if(a.length>1){xr.noSame.push(a);sm.push('Não folgam juntos: '+g.map(nm).join(', '))}});
+if(A(j.seg).length){const s=j.seg.map(x=>({a:dy(x[0]),b:dy(x[1]),w:Math.max(1,Math.round(+x[2])||6),o:Math.max(1,Math.round(+x[3])||1)})).sort((p,q)=>p.a-q.a);s[0].a=1;s[s.length-1].b=D;for(let k=1;k<s.length;k++)s[k-1].b=s[k].a-1;m.seg=s.filter(x=>x.b>=x.a);sm.push('Regime: '+m.seg.map(x=>`dias ${x.a}–${x.b} ${x.w}×${x.o}`).join(', '))}
+if(A(j.min).length===7){m.min=j.min.map(x=>Math.max(0,Math.round(+x)||0));sm.push('Mínimo por dia: '+m.min.join('/'))}
+if(j.maxc!=null){m.maxc=Math.max(0,Math.round(+j.maxc)||0);sm.push('Máx. dias seguidos: '+(m.maxc||'do regime'))}
+if(j.maxdom!=null){m.maxdom=Math.max(0,Math.round(+j.maxdom)||0);sm.push('Máx. domingos: '+m.maxdom)}
+if(j.ff!=null){m.ff=Math.max(0,Math.round(+j.ff)||0);sm.push('Folgas de feriado: '+m.ff)}
+if(j.cx&&typeof j.cx==='object'){const X=S.cxs,c=j.cx;X.on=c.on?1:0;if(+c.tot>0)X.tot=Math.min(99,Math.round(+c.tot));if(typeof c.rap==='string')X.rap=c.rap.slice(0,60);if(typeof c.pref==='string')X.pref=c.pref.slice(0,60);if(c.minr!=null)X.minr=Math.max(0,Math.round(+c.minr)||0);X.norap=c.norap?1:0;if(X.on)sm.push(`Caixas: ${X.tot}, rápidos ${X.rap||'—'}`)}
+m.xr=xr;m.rsum=sm.slice(0,16)}
+const ATT={team:[],rules:[]},TAS='width:100%;background:var(--cd);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:8px;font:inherit';
+async function shrink(f){try{const b=await createImageBitmap(f),s=Math.min(1,1280/Math.max(b.width,b.height)),c=document.createElement('canvas');c.width=Math.round(b.width*s);c.height=Math.round(b.height*s);c.getContext('2d').drawImage(b,0,0,c.width,c.height);return await new Promise(r=>c.toBlob(r,'image/jpeg',.8))||f}catch(e){return f}}
+function attBar(w){return `<div class=row><label title="Anexar imagem ou arquivo" style="cursor:pointer;font-size:22px">📎<input type=file multiple hidden accept="image/*,.pdf,application/pdf,.txt,.csv,.tsv,.json,.md" data-k=fl data-w=${w}></label>${ATT[w].map((f,i)=>`<span class=mu style="border:1px solid var(--bd);border-radius:14px;padding:2px 8px">${esc(f.name.slice(0,24))} <a data-a=rmf data-w=${w} data-i=${i} style="cursor:pointer">✕</a></span>`).join('')}${ATT[w].length?'':'<span class=mu>Anexar imagem, PDF ou arquivo de texto</span>'}</div>`}
+function addEmps(j){const E=S.emps,EL=E.slice();(Array.isArray(j.emps)?j.emps:[]).slice(0,80).forEach(x=>{const n=String(x&&x.n||'').trim().slice(0,60);if(!n){EL.push(null);return}
+let e=E.find(z=>z.name.toLowerCase()===n.toLowerCase());if(!e){e={id:S.nid++,name:n,fixed:-1};E.push(e)}
+const h=String(x.h||'').trim().slice(0,8);if(h){if(!S.hors.some(z=>z.c===h))S.hors.push({c:h,n:h,mn:0});e.hor=h}
+if(+x.cx>0)e.cxf=Math.round(+x.cx);if(['R','N','X'].includes(x.r))e.cxo=x.r;EL.push(e)});return EL}
+function teamBox(){const q=quota(),ok=!!(SMP&&UID&&DB);return `<div class=card><h3>Cadastrar com texto ou arquivo</h3><p class=mu>Digite os nomes do seu jeito, com horários e folgas. Ex.: “Ana, Bruno e Carla entram às 07:00; Ana folga aos domingos; Diego e Eva não folgam no mesmo dia”.</p><textarea data-k=ttxt rows=4 placeholder="Digite aqui os funcionários e o que mais precisar…" style="${TAS}">${esc(S.ttxt||'')}</textarea>${attBar('team')}<div class=row><button class=p data-a=team>Cadastrar</button></div><p class=mu>${ok?`${10-(q.t||0)} de 10 cadastros com IA restantes neste mês.`:'Entre na sua conta para usar a IA.'}</p></div><details open><summary class=mu>Lista de funcionários (${S.emps.length})</summary>`}
+async function teamUI(){const t=(S.ttxt||'').trim();if(!t&&!ATT.team.length){say('Digite algo ou anexe um arquivo.');return}
+say('Lendo as informações…');const r=await aiRules(t,ATT.team,'team');if(r===true){S.ttxt='';ATT.team=[];save();say('Equipe e regras cadastradas.')}else say('Não foi possível: '+r)}
+let PDFJS=null;
+async function loadPdf(){if(PDFJS)return PDFJS;await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';s.onload=ok;s.onerror=no;document.head.appendChild(s)});PDFJS=window.pdfjsLib||window['pdfjs-dist/build/pdf'];PDFJS.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';return PDFJS}
+async function pdfRead(f){const L=await loadPdf(),d=await L.getDocument({data:await f.arrayBuffer()}).promise,n=Math.min(d.numPages,4),pg=[];let txt='';
+for(let p=1;p<=n;p++){const P=await d.getPage(p),tc=await P.getTextContent(),rows={};tc.items.forEach(it=>{const y=Math.round(it.transform[5]/3);(rows[y]=rows[y]||[]).push(it)});
+txt+=Object.keys(rows).map(Number).sort((a,b)=>b-a).map(y=>rows[y].sort((a,b)=>a.transform[4]-b.transform[4]).map(i=>i.str.trim()).filter(Boolean).join(' ')).filter(Boolean).join('\n')+'\n';pg.push(P)}
+const imgs=[];if(txt.replace(/\s/g,'').length<80){for(const P of pg.slice(0,2)){const v0=P.getViewport({scale:1}),v=P.getViewport({scale:1280/Math.max(v0.width,v0.height)}),c=document.createElement('canvas');c.width=v.width;c.height=v.height;await P.render({canvasContext:c.getContext('2d'),viewport:v}).promise;imgs.push(await new Promise(r=>c.toBlob(r,'image/jpeg',.8)))}}
+return{txt,imgs}}
+function rH(){let h='<div class=card><h3>Horários fixos por pessoa</h3><p class=mu>Ex.: AB (abertura), FC (fechamento). Cada funcionário recebe um horário na aba Equipe; o mínimo é de pessoas trabalhando por dia nesse horário.</p>';
+S.hors.forEach((x,i)=>{h+=`<div class=row><b style="width:34px">${esc(x.c)}</b><input data-k=hrn data-i=${i} value="${esc(x.n)}" style="width:140px"><label class=mu>mín/dia <input type=number min=0 data-k=hrm data-i=${i} value=${x.mn||0}></label><button data-a=delHor data-i=${i}>🗑</button></div>`});
+return h+'<div class=row><input id=hc placeholder="Sigla" style="width:80px"><input id=hn placeholder="Nome" style="width:140px"><button class=p data-a=addHor>Adicionar</button></div></div>'}
+const OFF=[['F','Folga','',0,0,'#ffd6d6'],['FE','Férias','',0,0,'#d4f1c8'],['AT','Atestado','',0,0,'#fff0b0']];
+function assignCodes(m,E,f,free,use){const wk=S.shifts.filter(s=>s.w&&!s.x);if(wk.length<2)return;const W=Wc(),cnt={},fs=new Set(free);wk.forEach(s=>cnt[s.c]=0);
+f.forEach((c,i)=>{if(!fs.has(i)&&c&&isW(c))cnt[c]=(cnt[c]||0)+1});
+const ok=(i,c)=>{const a=E[i].cods;return !a||!a.length||a.includes(c)};let pool=free.filter(i=>f[i]===W);
+for(const s of wk.slice().sort(()=>Math.random()-.5)){while(cnt[s.c]<(s.mn||0)){const cs=pool.filter(i=>ok(i,s.c));if(!cs.length)break;cs.sort((a,b)=>(use[a][s.c]||0)-(use[b][s.c]||0)+(Math.random()-.5)*1.5);const i=cs[0];f[i]=s.c;cnt[s.c]++;pool=pool.filter(x=>x!==i)}}
+pool.forEach(i=>{const al=wk.filter(s=>ok(i,s.c));if(!al.length)return;let b=al[0];if(m.rot!==false)b=al.sort((a,c)=>(use[i][a.c]||0)-(use[i][c.c]||0)+(Math.random()-.5))[0];f[i]=b.c;cnt[b.c]++});
+free.forEach(i=>{if(isW(f[i]))use[i][f[i]]=(use[i][f[i]]||0)+1})}
+function rX(){let h='<div class=card><h3>Escalas / setores</h3>';
+S.scales.forEach((c,i)=>{h+=`<div class=row><input data-k=snm data-i=${i} value="${esc(c.name)}"><select data-k=role data-i=${i}><option value="">Domingo: ignorar</option><option value=op${c.role==='op'?' selected':''}>Operadoras</option><option value=em${c.role==='em'?' selected':''}>Embaladores</option></select><button data-a=delScale data-i=${i}>🗑</button></div>`});
+h+='<div class=row><button class=p data-a=genAll>⚙️ Gerar todas as escalas do mês</button><button data-a=seed>Carregar equipes do Econômico</button></div></div><div class=card><h3>Nova escala</h3><div class=row><input id=xn placeholder="Nome (ex.: Caixas manhã)"><select id=xp>'+Object.keys(PRE).map(k=>`<option value=${k}>${PRE[k][0]}</option>`).join('')+'</select><button class=p data-a=addScale>Criar</button></div><p class=mu>Cada escala tem sua própria equipe, turnos, horários e regras. O modelo já traz as funções e horários típicos; depois ajuste tudo nas abas Turnos e Equipe. Para a mesma equipe alternar entre Caixa, Caixa rápido e Embalador, ponha todas as funções na mesma escala.</p></div><div class=card><h3>Importar escala colada</h3><p class=mu>Cole uma pessoa por linha, como na planilha: NOME HORÁRIO T T F T… Vale para o mês selecionado, na escala atual. Pessoas novas são criadas; as células importadas ficam travadas.</p><textarea id=imp rows=6 style="width:100%;font:12px monospace;background:var(--cd);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:6px"></textarea><div class=row><button class=p data-a=imp>Importar</button></div></div>';return h}
+function rF(){const wk=S.shifts.filter(s=>s.w&&!s.x);let h=teamBox()+'<div class=card><h3>Funcionários</h3>';
+S.emps.forEach((e,i)=>{h+=`<div class=row><input data-k=name data-i=${i} value="${esc(e.name)}"><select data-k=fixed data-i=${i}><option value=-1>Sem folga fixa</option>${DW.map((d,j)=>`<option value=${j}${e.fixed===j?' selected':''}>Folga fixa: ${d}</option>`).join('')}</select>${S.hors.length?`<select data-k=hor data-i=${i}><option value="">Sem horário</option>${S.hors.map(x=>`<option value="${esc(x.c)}"${e.hor===x.c?' selected':''}>${esc(x.c)} · ${esc(x.n)}</option>`).join('')}</select>`:''}${S.cxs.on?`<input type=number data-k=cxf data-i=${i} value="${e.cxf||''}" placeholder="Caixa fixo" style="width:96px"><select data-k=cxo data-i=${i}><option value="">Todos os caixas</option><option value=R${e.cxo==='R'?' selected':''}>Só rápidos</option><option value=N${e.cxo==='N'?' selected':''}>Sem rápidos</option><option value=X${e.cxo==='X'?' selected':''}>Sem caixa</option></select>`:''}<button data-a=delEmp data-i=${i}>🗑</button></div>`+(wk.length>1?`<div class="row mu">Funções: ${wk.map(s=>`<label><input type=checkbox data-k=cods data-i=${i} data-c="${esc(s.c)}" ${(e.cods||[]).includes(s.c)?'checked':''}> ${esc(s.c)}</label>`).join(' ')} <span>(nenhuma = todas)</span></div>`:'')});
+return h+'<div class=row><input id=ne placeholder="Novo funcionário"><button class=p data-a=addEmp>Adicionar</button></div></div></details>'}
+function rT(){let h='<div class=card><h3>Tipos de turno e folga</h3><p class=mu>Marque “Trabalha” nos que contam como dia trabalhado. Cada tipo que trabalha pode ter horário e mínimo de pessoas por dia (ex.: Caixa, Caixa rápido, Embalador, Manhã, Tarde). O gerador distribui a equipe entre eles.</p>';
+S.shifts.forEach((s,i)=>{h+=`<div class=row><b style="width:34px">${esc(s.c)}</b><input data-k=shf data-f=n data-i=${i} value="${esc(s.n)}" style="width:130px"><input data-k=shf data-f=h data-i=${i} value="${esc(s.h||'')}" placeholder="07:00-15:20" style="width:110px"><label class=mu>mín/dia <input type=number min=0 data-k=shf data-f=mn data-i=${i} value=${s.mn||0}></label><input type=color data-k=shf data-f=col data-i=${i} value="${s.col}" style="width:44px;padding:2px"><label><input type=checkbox data-k=shf data-f=w data-i=${i} ${s.w?'checked':''}> Trabalha</label><label class=mu title="Só marcação manual: o gerador não usa"><input type=checkbox data-k=shf data-f=x data-i=${i} ${s.x?'checked':''}> manual</label><button data-a=delShift data-i=${i}>🗑</button></div>`});
+return h+'<div class=row><input id=sc placeholder="Sigla (ex.: FF)" style="width:110px"><input id=sn placeholder="Nome" style="width:140px"><button class=p data-a=addShift>Adicionar</button></div></div>'+rH()}
+function rR(){const m=M(),X=S.cxs;let h='<div class=card><h3>Regimes do mês</h3><p class=mu>Cada faixa de dias tem seu regime: trabalha X dias e folga Y (ex.: 6×1, 5×2).</p>';
+m.seg.forEach((s,i)=>{h+=`<div class=row>Dias <input type=number data-k=segf data-f=a data-i=${i} value=${s.a}> a <input type=number data-k=segf data-f=b data-i=${i} value=${s.b}> · trabalha <input type=number data-k=segf data-f=w data-i=${i} value=${s.w}> folga <input type=number data-k=segf data-f=o data-i=${i} value=${s.o}><button data-a=delSeg data-i=${i}>🗑</button></div>`});
+h+=`<div class=row><span class=mu>Mudar regime a partir do dia</span><input type=number id=nsd value=14><input type=number id=nsw value=5><b>×</b><input type=number id=nso value=2><button class=p data-a=addSeg>Aplicar</button></div></div>`;
+h+='<div class=card><h3>Mínimo de pessoas trabalhando por dia</h3><div class=row>'+DW.map((d,i)=>`<label class=mu>${d}<br><input type=number data-k=min data-i=${i} value=${m.min[i]} min=0></label>`).join('')+'</div></div>';
+h+=`<div class=card><h3>Regras extras</h3><div class=row><label>Máx. dias seguidos (0 = usar o regime) <input type=number data-k=mc value=${m.maxc} min=0></label></div><div class=row><label>Máx. domingos trabalhados por pessoa (0 = sem limite) <input type=number data-k=md value=${m.maxdom} min=0></label></div><div class=row><label><input type=checkbox data-k=pairs ${m.pairs?'checked':''}> Preferir folgas seguidas (em regimes com 2+ folgas)</label></div><div class=row><label><input type=checkbox data-k=rot ${m.rot!==false?'checked':''}> Rodízio de funções (alterna Caixa, Caixa rápido, Embalador… entre as pessoas)</label></div><div class=row><label>Folgas de feriado (FF) por pessoa <input type=number min=0 data-k=ffn value=${m.ff||0}></label><span class=mu>(precisa de um turno com sigla FF)</span></div><p class=mu>Folga fixa por dia da semana: aba Equipe. Férias, atestados e pedidos: pinte direto na escala (ficam travados). A geração busca 600 combinações e mostra as 5 melhores.</p></div><div class=card><h3>Caixas (checkout)</h3><div class=row><label><input type=checkbox data-k=cxon ${X.on?'checked':''}> Distribuir as operadoras por número de caixa</label></div><div class=row><label>Total de caixas <input type=number min=1 data-k=cxt value=${X.tot}></label><label>Rápidos <input data-k=cxr value="${esc(X.rap)}" placeholder="1-6,27-30" style="width:130px"></label><label>Preferencial <input data-k=cxp value="${esc(X.pref)}" style="width:100px"></label><label>Mín. rápidos abertos <input type=number min=0 data-k=cxm value=${X.minr||0}></label></div><div class=row><label><input type=checkbox data-k=cxnr ${X.norap?'checked':''}> Não usar caixas rápidos (ex.: embaladores)</label></div><p class=mu>Em Equipe, defina o “Caixa fixo” de quem não muda de caixa (ex.: 31, lanchonete). Caixas fixos ficam fora do rodízio. Quem não tem caixa fixo roda entre os caixas livres, e quem teve menos rodadas em um caixa tem preferência nele.</p></div>`;return h}
+function R(){if(!READY){$('#app').innerHTML='<p class=mu style="text-align:center;margin-top:20vh">Verificando sua conta…</p>';return}if(!UID||!DB||FAIL){$('#app').innerHTML=loginScr();return}if(!ENTERED){$('#app').innerHTML=enterScr();return}const t=[['e','Escala'],['f','Equipe'],['r','Regras']];
+$('#app').innerHTML=hdr()+welcome()+'<div class=tabs>'+t.map(x=>`<button data-a=tab data-t=${x[0]} class="${tab===x[0]||(x[0]==='r'&&'txd'.includes(tab))?'on':''}">${x[1]}</button>`).join('')+'</div>'+({e:rE,r:rR2,f:rF,t:rT,x:rX,d:rD})[tab]()+(toast?`<div class=toast>${toast}</div>`:'')}
+function say(t){toast=t;R();setTimeout(()=>{toast='';R()},1800)}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(!t)return;const d=t.dataset,m=M();let re=true;
+switch(d.a){
+case'tab':tab=d.t;break;
+case'enter':ENTERED=true;break;case'retry':READY=false;FAIL=0;R();initCloud();re=false;break;case'team':teamUI();re=false;break;case'rmf':ATT[d.w].splice(+d.i,1);break;case'gen':genUI();re=false;break;case'seen':S.seen=1;break;case'help':S.seen=0;tab='e';break;
+case'pick':apply(+d.i);break;
+case'cell':cellClick(+d.e,+d.d);save();break;
+case'unlock':m.locks={};save();break;
+case'addEmp':{const v=$('#ne').value.trim();if(v){S.emps.push({id:S.nid++,name:v,fixed:-1})}break}
+case'delEmp':{const x=S.emps.splice(+d.i,1)[0];delete m.cells[x.id];delete m.locks[x.id];break}
+case'addShift':{const c=$('#sc').value.trim().toUpperCase(),n=$('#sn').value.trim();if(c&&!sh(c))S.shifts.push({c,n:n||c,col:'#e5ddff',w:0});break}
+case'delShift':if(S.shifts.length>2)S.shifts.splice(+d.i,1);break;
+case'addSeg':{const day=+$('#nsd').value,w=+$('#nsw').value,o=+$('#nso').value,D=dim();if(day>1&&day<=D&&w>0&&o>0){const s=m.seg.find(g=>day>g.a&&day<=g.b);if(s){const nb=s.b;s.b=day-1;m.seg.splice(m.seg.indexOf(s)+1,0,{a:day,b:nb,w,o})}}break}
+case'delSeg':{const i=+d.i;if(m.seg.length>1){if(i>0)m.seg[i-1].b=m.seg[i].b;else m.seg[1].a=1;m.seg.splice(i,1)}break}
+case'addScale':{const p=PRE[$('#xp').value],nm=$('#xn').value.trim()||p[0];S.scales.push({id:Date.now(),name:nm,emps:Array.from({length:6},(_,i)=>({id:S.nid++,name:'Func '+(i+1),fixed:-1})),months:{},reg:p[5]?{...p[5]}:undefined,cxs:p[4]?{...p[4]}:{on:0,tot:31,rap:'',pref:'',minr:0},hors:(p[3]||[]).map(a=>({c:a[0],n:a[1],mn:a[2]})),shifts:p[1].concat(p[2]||OFF).map(a=>({c:a[0],n:a[1],h:a[2],w:a[3],mn:a[4],col:a[5],x:a[6]||0}))});S.cur=S.scales.length-1;bind();cands=[];sel=-1;tab='e';break}
+case'delScale':if(S.scales.length>1){S.scales.splice(+d.i,1);S.cur=0;bind();cands=[];sel=-1}break;
+case'cxg':assignCx(m,dim());break;case'genAll':genAll();say('Escalas geradas para '+S.ym);re=false;break;case'seed':seedAdd();bind();say('Equipes carregadas');re=false;break;
+case'dgen':domGen(curSun());break;case'dall':sundays().forEach(x=>domGen(x));break;
+case'imp':{const n=imp($('#imp').value);tab='e';cands=[];say(n+' funcionário(s) importado(s)');re=false;break}
+case'addHor':{const c=$('#hc').value.trim().toUpperCase();if(c&&!S.hors.find(x=>x.c===c))S.hors.push({c,n:$('#hn').value.trim()||c,mn:0});break}
+case'delHor':S.hors.splice(+d.i,1);break;
+case'csv':{const D=dim();let s='Nome;'+Array.from({length:D},(_,i)=>i+1).join(';')+'\n'+S.emps.map(x=>x.name+';'+Array.from({length:D},(_,i)=>{const c=(m.cells[x.id]||[])[i]||'';return S.cxs.on&&isW(c)?(((m.cx||{})[x.id]||[])[i]||c):c}).join(';')).join('\n');
+const ok=()=>say('CSV copiado');try{navigator.clipboard.writeText(s).then(ok,()=>fb(s))}catch(er){fb(s)}function fb(s){const a=document.createElement('textarea');a.value=s;document.body.appendChild(a);a.select();try{document.execCommand('copy');ok()}catch(x){say('Não foi possível copiar')}a.remove()}re=false;break}
+}
+save();if(re)R()});
+document.addEventListener('change',e=>{const t=e.target,d=t.dataset;if(!d.k)return;const m=M(),v=t.type==='checkbox'?t.checked:t.value;
+switch(d.k){
+case'ym':if(v){S.ym=v;M();cands=[];sel=-1}break;
+case'segf':m.seg[d.i][d.f]=+v;break;
+case'min':m.min[d.i]=+v;break;
+case'mc':m.maxc=+v;break;case'md':m.maxdom=+v;break;case'pairs':m.pairs=v;break;
+case'name':S.emps[d.i].name=v;break;case'fixed':S.emps[d.i].fixed=+v;break;
+case'shf':S.shifts[d.i][d.f]=d.f==='w'||d.f==='x'?(v?1:0):d.f==='mn'?+v:v;break;
+case'brush':brush=v;break;case'rot':m.rot=v;break;case'cxf':S.emps[d.i].cxf=v?+v:'';break;case'cxo':S.emps[d.i].cxo=v;break;case'cxon':S.cxs.on=v?1:0;break;case'cxt':S.cxs.tot=+v;break;case'cxr':S.cxs.rap=v;break;case'cxp':S.cxs.pref=v;break;case'cxm':S.cxs.minr=+v;break;case'cxnr':S.cxs.norap=v?1:0;break;case'role':S.scales[d.i].role=v;break;case'rtxt':m.rtxt=v;break;case'ttxt':S.ttxt=v;break;case'fl':Array.from(t.files||[]).filter(x=>x.size<8e6).forEach(x=>{if(ATT[d.w].length<4)ATT[d.w].push(x)});break;case'nopt':S.nopt=+v;break;case'dsel':S.dom.sel=v;break;case'dh7':S.dom.h730=v;break;case'drap':S.dom.rap=v;break;case'dmax':S.dom.max=+v;break;case'dmode':S.dom.mode=v;break;
+case'doo':case'doe':case'doh':{const bb=S.dom.b[dkey(curSun())],r=bb.rows.concat(bb.ext||[])[d.i];r[d.k==='doo'?'o':d.k==='doe'?'e':'h']=v;break}case'hor':S.emps[d.i].hor=v;break;case'hrn':S.hors[d.i].n=v;break;case'hrm':S.hors[d.i].mn=+v;break;case'ffn':m.ff=+v;break;case'sc':S.cur=+v;bind();cands=[];sel=-1;break;case'snm':S.scales[d.i].name=v;break;case'cods':{const e=S.emps[d.i];e.cods=e.cods||[];if(v){if(!e.cods.includes(d.c))e.cods.push(d.c)}else e.cods=e.cods.filter(x=>x!==d.c);break}}
+save();R()});
+document.addEventListener('input',e=>{if(e.target.id==='cxb')cxv=e.target.value});load();R();initCloud();
+</script></body></html>

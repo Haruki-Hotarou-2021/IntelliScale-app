@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "UserMeta": {
+      "title": "UserMeta",
+      "description": "Configurações globais do usuário, ordem das escalas, mês selecionado, escala de domingos e cota de IA.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID do usuário dono do documento.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "array",
+          "description": "Lista ordenada dos IDs de documentos das escalas do usuário."
+        },
+        "cur": {
+          "type": "number",
+          "description": "Índice da escala selecionada."
+        },
+        "ym": {
+          "type": "string",
+          "description": "Mês selecionado no formato YYYY-MM.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "nid": {
+          "type": "number",
+          "description": "Próximo identificador numérico de funcionário."
+        },
+        "nopt": {
+          "type": "number",
+          "description": "Quantidade de opções geradas por execução."
+        },
+        "seen": {
+          "type": "number",
+          "description": "Indica se o tutorial inicial já foi visto (0 ou 1)."
+        },
+        "ttxt": {
+          "type": "string",
+          "description": "Rascunho do texto de cadastro rápido de equipe.",
+          "maxLength": 10000
+        },
+        "dom": {
+          "type": "object",
+          "description": "Configurações e escalas de domingos."
+        },
+        "q": {
+          "type": "object",
+          "description": "Contador mensal de uso da IA."
+        },
+        "aiC": {
+          "type": "object",
+          "description": "Cache local de interpretações de regras por IA."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização no servidor."
+        }
+      },
+      "required": ["ownerId", "order", "cur", "ym", "nid", "seen", "dom", "createdAt", "updatedAt"]
+    },
+    "UserScale": {
+      "title": "UserScale",
+      "description": "Escala/setor individual com funcionários, turnos, horários, caixas e células mensais.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID do usuário dono da escala.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "number",
+          "description": "Identificador numérico interno da escala."
+        },
+        "name": {
+          "type": "string",
+          "description": "Nome da escala ou setor.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "description": "Papel nos domingos (op, em ou vazio).",
+          "maxLength": 16
+        },
+        "reg": {
+          "type": "object",
+          "description": "Regime padrão da escala."
+        },
+        "cxs": {
+          "type": "object",
+          "description": "Configuração de distribuição de caixas."
+        },
+        "months": {
+          "type": "object",
+          "description": "Mapa de escalas mensais indexado por YYYY-MM."
+        },
+        "hors": {
+          "type": "array",
+          "description": "Lista de horários fixos da escala."
+        },
+        "emps": {
+          "type": "array",
+          "description": "Lista de funcionários da escala."
+        },
+        "shifts": {
+          "type": "array",
+          "description": "Tipos de turno e folga da escala."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização no servidor."
+        }
+      },
+      "required": ["ownerId", "id", "name", "cxs", "months", "hors", "emps", "shifts", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/meta/{docId}": {
+      "schema": { "$ref": "#/entities/UserMeta" },
+      "description": "Metadados e estado global privados do usuário (docId = 'state')."
+    },
+    "/users/{userId}/scales/{scaleId}": {
+      "schema": { "$ref": "#/entities/UserScale" },
+      "description": "Documentos de escalas individuais pertencentes ao usuário."
+    }
+  }
+}

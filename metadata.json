@@ -1,0 +1,6 @@
+{
+  "name": "Escala de Funcionários",
+  "description": "Aplicativo para criar e gerenciar escalas de trabalho de funcionários com regimes flexíveis, geração automática e IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

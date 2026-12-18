@@ -1,0 +1,120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isValidUserMeta(data, userId) {
+      return data.keys().hasAll(['ownerId', 'order', 'cur', 'ym', 'nid', 'seen', 'dom', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'order', 'cur', 'ym', 'nid', 'nopt', 'seen', 'ttxt', 'dom', 'q', 'aiC', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId == userId
+        && data.order is list
+        && data.order.size() <= 50
+        && (data.order.size() == 0 || data.order[0] is string)
+        && data.cur is number
+        && data.cur >= 0
+        && data.ym is string
+        && data.ym.size() == 7
+        && data.ym.matches('^\\d{4}-\\d{2}$')
+        && data.nid is number
+        && data.seen is number
+        && data.dom is map
+        && (!('nopt' in data) || (data.nopt is number && data.nopt >= 1 && data.nopt <= 20))
+        && (!('ttxt' in data) || (data.ttxt is string && data.ttxt.size() <= 10000))
+        && (!('q' in data) || data.q is map)
+        && (!('aiC' in data) || data.aiC is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserScale(data, userId) {
+      return data.keys().hasAll(['ownerId', 'id', 'name', 'cxs', 'months', 'hors', 'emps', 'shifts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'id', 'name', 'role', 'reg', 'cxs', 'months', 'hors', 'emps', 'shifts', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId == userId
+        && data.id is number
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && (!('role' in data) || (data.role is string && data.role.size() <= 16))
+        && (!('reg' in data) || data.reg is map)
+        && data.cxs is map
+        && data.months is map
+        && data.hors is list
+        && data.hors.size() <= 100
+        && (data.hors.size() == 0 || data.hors[0] is map)
+        && data.emps is list
+        && data.emps.size() <= 300
+        && (data.emps.size() == 0 || data.emps[0] is map)
+        && data.shifts is list
+        && data.shifts.size() <= 100
+        && (data.shifts.size() == 0 || data.shifts[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/meta/{docId} {
+      allow get: if isOwner(userId) && docId == 'state';
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && docId == 'state'
+        && isValidUserMeta(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && docId == 'state'
+        && isValidUserMeta(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['order', 'cur', 'ym', 'nid', 'nopt', 'seen', 'ttxt', 'dom', 'q', 'aiC', 'updatedAt']);
+      allow delete: if isOwner(userId) && docId == 'state';
+    }
+
+    match /users/{userId}/scales/{scaleId} {
+      allow get: if isOwner(userId) && isValidId(scaleId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(scaleId)
+        && isValidUserScale(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(scaleId)
+        && isValidUserScale(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'name', 'role', 'reg', 'cxs', 'months', 'hors', 'emps', 'shifts', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(scaleId);
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { GoogleGenAI } from '@google/genai';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -75,16 +76,58 @@ function parsePdfDataUrl(dataUrl: string): { mime_type: string; data: string } |
   return { mime_type: 'application/pdf', data: m[2] };
 }
 
+async function tryGeminiModel(
+  prompt: string,
+  images: string[],
+  documents: string[],
+): Promise<{ data?: Record<string, unknown>; error?: string }> {
+  const apiKey = (process.env.GOOGLE_GEMINI_API_KEY || '').trim();
+  if (!apiKey) return { error: 'GOOGLE_GEMINI_API_KEY não está configurada.' };
+  const parts: any[] = [{ text: prompt }];
+  for (const url of [...images, ...documents]) {
+    const match = url.match(/^data:([^;]+);base64,(.+)$/i);
+    if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+  }
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: [{ role: 'user', parts }],
+        config: {
+          systemInstruction: 'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Tempo limite do Gemini (150s); acionando OpenRouter.')), 150000),
+      ),
+    ]);
+    const raw = response.text || '';
+    if (!raw.trim()) return { error: 'Resposta vazia do Gemini.' };
+    const parsed = extractJsonObject(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'Formato JSON inválido retornado pelo Gemini.' };
+    return { data: parsed as Record<string, unknown> };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Gemini indisponível.' };
+  }
+}
+
 async function callPrimaryThenFallback(
   prompt: string,
   images: string[] = [],
   documents: string[] = [],
   maxTokens = 8000,
 ): Promise<{ data?: Record<string, unknown>; model?: string; provider?: string; fallbackReason?: string; error?: string }> {
-  // Modo temporário de diagnóstico: usar somente OpenRouter, sem tentar Gemini.
-  const result = await callOpenRouter(prompt, images, documents, maxTokens);
-  if (!result.data) return { error: result.error || 'OpenRouter indisponível.' };
-  return { data: result.data, model: result.model, provider: 'openrouter' };
+  const primary = await tryGeminiModel(prompt, images, documents);
+  if (primary.data) return { data: primary.data, model: 'gemini-2.5-flash', provider: 'gemini' };
+  const fallback = await callOpenRouter(prompt, images, documents, maxTokens);
+  if (fallback.data) return {
+    data: fallback.data, model: fallback.model, provider: 'openrouter',
+    fallbackReason: primary.error || 'Gemini indisponível.',
+  };
+  return { error: `Gemini falhou: ${primary.error || 'erro desconhecido'}. OpenRouter também falhou: ${fallback.error || 'erro desconhecido'}.` };
 }
 
 async function callOpenRouter(
@@ -104,7 +147,7 @@ async function callOpenRouter(
   documents.forEach((url, i) => parts.push({ type: 'file', file: { filename: `documento-${i + 1}.pdf`, file_data: url } }));
   const referer = (process.env.APP_URL || 'https://intelliscale-chi.vercel.app').trim();
   let lastError = 'Nenhum modelo gratuito do OpenRouter respondeu.';
-  const deadline = Date.now() + (hasMedia ? 30000 : 30000);
+  const deadline = Date.now() + 120000;
   for (const model of models) {
     const remaining = deadline - Date.now();
     if (remaining < 1500) break;
@@ -121,7 +164,7 @@ async function callOpenRouter(
           model, temperature: 0.1, max_tokens: maxTokens,
           messages: [{ role: 'user', content: hasMedia ? parts : prompt }],
         }),
-        signal: AbortSignal.timeout(Math.min(12000, remaining)),
+        signal: AbortSignal.timeout(Math.min(30000, remaining)),
       });
       if (!response.ok) {
         const detail = await response.text().catch(() => '');
@@ -153,7 +196,7 @@ export async function createApp() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/config', (_req, res) => {
-    res.json({ aiConfigured: Boolean((process.env.OPENROUTER_API_KEY || '').trim()), primaryProvider: 'openrouter', fallbackProvider: null });
+    res.json({ aiConfigured: Boolean((process.env.GOOGLE_GEMINI_API_KEY || '').trim() || (process.env.OPENROUTER_API_KEY || '').trim()), primaryProvider: 'gemini', fallbackProvider: 'openrouter' });
   });
 
   app.post('/api/ai-rules', async (req, res) => {
@@ -253,7 +296,7 @@ Não invente dias, números ou nomes. Não omita conflitos importantes.`;
 if (!process.env.VERCEL) {
   createApp().then((app) => {
     app.listen(PORT, '0.0.0.0', () => {
-      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: OpenRouter only (temporary diagnostic mode)`);
+      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: Gemini 2.5 Flash -> OpenRouter fallback`);
     });
   });
 }

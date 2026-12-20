@@ -1747,6 +1747,10 @@ export async function callAiRules(params: {
   if (files.length > 0) {
     const reader = await import('./fileReader');
     prepared = await reader.prepareUploadedFiles(files);
+    if (prepared.extractedText.includes('[ERRO AO LER PDF') && prepared.images.length === 0) {
+      const match = prepared.extractedText.match(/\\[ERRO AO LER PDF [^:]+: ([^\\]]+)\\]/);
+      return `não foi possível processar o PDF no navegador: ${match?.[1] || 'falha na extração ou renderização'}.`;
+    }
   }
 
   let targetYm = ym;

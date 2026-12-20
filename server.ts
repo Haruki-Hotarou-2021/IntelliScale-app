@@ -235,6 +235,7 @@ export async function createApp() {
       8000,
     );
     if (!result.data) {
+      console.error('[ai-rules] interpretação falhou', { error: result.error || 'erro desconhecido', imageCount: images.length, documentCount: documents.length, promptLength: prompt.length });
       res.status(502).json({ error: result.error || 'Não foi possível interpretar os dados.' });
       return;
     }

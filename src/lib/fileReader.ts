@@ -191,23 +191,30 @@ async function extractPdfRawContent(file: File): Promise<{
 
 
   const renderedImages: string[] = [];
-  {
-    for (const page of pages.slice(0, 3)) {
+  const renderErrors: string[] = [];
+  for (const page of pages.slice(0, 3)) {
+    try {
       const v0 = page.getViewport({ scale: 1 });
-      const scale = Math.min(2, 1400 / Math.max(v0.width || 1, v0.height || 1));
+      const scale = Math.min(1.6, 1200 / Math.max(v0.width || 1, v0.height || 1));
       const v = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(v.width));
       canvas.height = Math.max(1, Math.round(v.height));
       const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport: v, canvas }).promise;
-        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.72));
-        if (blob) renderedImages.push(await blobToDataUrl(blob));
-      }
+      if (!ctx) throw new Error('Canvas 2D indisponível no navegador.');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: v }).promise;
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.68));
+      if (!blob) throw new Error('Não foi possível comprimir a página do PDF.');
+      renderedImages.push(await blobToDataUrl(blob));
+    } catch (err) {
+      renderErrors.push(err instanceof Error ? err.message : 'Falha ao renderizar página do PDF.');
     }
+  }
+
+  if (text.trim().length < 40 && renderedImages.length === 0) {
+    throw new Error(renderErrors[0] || 'PDF sem texto extraível e sem páginas renderizadas.');
   }
 
   return { text, renderedImages };
@@ -296,8 +303,9 @@ export async function prepareUploadedFiles(files: File[]): Promise<PreparedAttac
           for (const img of pdfRes.renderedImages) {
             if (images.length < 3) images.push(img);
           }
-        } catch {
-
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : 'erro desconhecido';
+          textSections.push(`\\n[ERRO AO LER PDF ${file.name.slice(0, 32)}: ${reason}]`);
         }
         continue;
       }

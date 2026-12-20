@@ -237,13 +237,22 @@ function buildBaseCandidate(
 ): string[][] {
   const E = scale.emps;
   const W = Wc(scale);
+  const O = Oc(scale);
+  const closed = new Set(m.closedDays || []);
+  if (ym.endsWith('-12') && /natal|25\/12|dia\s*25|25 de dezembro/i.test(m.rtxt || '')) {
+    closed.add(25);
+  }
   return E.map((e) => {
     const row = Array<string>(D).fill('');
     const existingRow = m.cells?.[e.id] || [];
     const baseRow = m.base?.[e.id] || [];
     for (let d = 1; d <= D; d++) {
       const idx = d - 1;
-      row[idx] = existingRow[idx] || baseRow[idx] || W;
+      if (closed.has(d)) {
+        row[idx] = existingRow[idx] || baseRow[idx] || O;
+      } else {
+        row[idx] = existingRow[idx] || baseRow[idx] || W;
+      }
     }
     return row;
   });
@@ -278,8 +287,14 @@ function attempt(
   const isCurrentMonth = targetY === curY && targetM === curM;
   const currentDay = isCurrentMonth ? new Date().getDate() : 1;
 
+  const closed = new Set(m.closedDays || []);
+  if (ym.endsWith('-12') && /natal|25\/12|dia\s*25|25 de dezembro/i.test(m.rtxt || '')) {
+    closed.add(25);
+  }
+
   for (let d = 1; d <= D; d++) {
     const isPastDay = isCurrentMonth && d < currentDay;
+    const isClosedDay = closed.has(d);
     const sg = segAt(m, d);
     const sgW = Math.max(1, sg.w || 1);
     const sgO = Math.max(1, sg.o || 1);
@@ -301,6 +316,8 @@ function attempt(
 
       if (isPastDay) {
         f[i] = existingCell || baseCode || W;
+      } else if (isClosedDay) {
+        f[i] = lk || (baseCode && !isW(scale, baseCode) ? baseCode : O);
       } else if (isLeave) {
         f[i] = baseCode;
       } else if (lk) {
@@ -422,6 +439,11 @@ function score(scale: Scale, m: MonthData, ym: string, D: number, rows: string[]
   const isCurrentMonth = targetY === curY && targetM === curM;
   const currentDay = isCurrentMonth ? new Date().getDate() : 1;
 
+  const closed = new Set(m.closedDays || []);
+  if (ym.endsWith('-12') && /natal|25\/12|dia\s*25|25 de dezembro/i.test(m.rtxt || '')) {
+    closed.add(25);
+  }
+
   for (let d = 1; d <= D; d++) {
     const isPast = isCurrentMonth && d < currentDay;
     if (isPast) continue;
@@ -515,15 +537,35 @@ function score(scale: Scale, m: MonthData, ym: string, D: number, rows: string[]
       ) {
         p += 4;
       }
+      const sgScore = segAt(m, i + 1);
+      const maxOffsScore = Math.max(1, sgScore.o || 1);
+      let offRunScore = 0;
+      for (let k = i; k >= 0; k--) {
+        const cCode = r[k] || '';
+        if (!cCode || isW(scale, cCode) || cCode === 'FE' || cCode === 'AF') break;
+        offRunScore++;
+      }
+      let hasClosedNearbyScore = false;
+      for (let k = i - offRunScore + 1; k <= i; k++) {
+        const dayNum = k + 1;
+        if (closed.has(dayNum) || closed.has(dayNum - 1) || closed.has(dayNum + 1)) {
+          hasClosedNearbyScore = true;
+          break;
+        }
+      }
+      const isSeqViolation = !hasClosedNearbyScore && ((m.pairs === false && maxOffsScore === 1 && offRunScore >= 2) || offRunScore > maxOffsScore);
+
       if (
-        m.pairs === false &&
+        isSeqViolation &&
         !isW(scale, c) &&
         c !== 'FE' &&
         c !== 'AF' &&
         i > 0 &&
         !isW(scale, r[i - 1]) &&
         r[i - 1] !== 'FE' &&
-        r[i - 1] !== 'AF'
+        r[i - 1] !== 'AF' &&
+        !closed.has(i + 1) &&
+        !closed.has(i)
       ) {
         p += 18;
       }
@@ -1491,6 +1533,41 @@ function applyRulesJson(
       sm.push('Dias de loja fechada/feriado: ' + m.closedDays.join(', '));
     }
 
+    const textRules = (m.rtxt || '').toLowerCase();
+    const inferredClosedDays = new Set<number>(m.closedDays || []);
+    const [, targetM] = ymv(ym);
+
+    if (/natal|25\s*(?:de)?\s*(?:dezembro|dez)/i.test(textRules) && targetM === 12) {
+      inferredClosedDays.add(25);
+    }
+    if (/ano\s*novo|reveillon|1º?\s*(?:de)?\s*(?:janeiro|jan)/i.test(textRules) && targetM === 1) {
+      inferredClosedDays.add(1);
+    }
+    if (/31\s*(?:de)?\s*(?:dezembro|dez)/i.test(textRules) && targetM === 12) {
+      inferredClosedDays.add(31);
+    }
+
+    const dayMatches = textRules.matchAll(/(?:dias?|datas?)\s*([\d,\se]+)|\b(\d{1,2})\s*\/\s*(\d{1,2})/gi);
+    for (const match of dayMatches) {
+      if (match[1]) {
+        match[1].split(/[,&\s+]+/i).forEach(token => {
+          const n = Number(token);
+          if (n >= 1 && n <= D) inferredClosedDays.add(n);
+        });
+      }
+      if (match[2]) {
+        const dNum = Number(match[2]);
+        const mNum = Number(match[3]);
+        if (dNum >= 1 && dNum <= D && (!mNum || mNum === targetM)) {
+          inferredClosedDays.add(dNum);
+        }
+      }
+    }
+
+    if (inferredClosedDays.size > 0) {
+      m.closedDays = Array.from(inferredClosedDays).sort((a, b) => a - b);
+    }
+
     if (j.cx && typeof j.cx === 'object') {
       const X = scale.cxs;
       const c = j.cx as Record<string, unknown>;
@@ -1994,9 +2071,37 @@ export function collectScheduleIssues(scale: Scale, ym: string): ScheduleIssuesR
         if (fixedDows.has(dw)) fixedWorkDays.push(d);
       } else {
         run = 0;
+        const isClosed = (m.closedDays || []).includes(d);
+        const prevClosed = (m.closedDays || []).includes(d - 1);
+        const sg = segAt(m, d);
+        const maxOffs = Math.max(1, sg.o || 1);
+        let offRun = 0;
+        for (let k = idx; k >= 0; k--) {
+          const cCode = r[k] || '';
+          if (!cCode || isW(scale, cCode) || cCode === 'FE' || cCode === 'AF') break;
+          offRun++;
+        }
+        const closed = new Set(m.closedDays || []);
+        if (ym.endsWith('-12') && /natal|25\/12|dia\s*25|25 de dezembro/i.test(m.rtxt || '')) {
+          closed.add(25);
+        }
+        if (ym.endsWith('-01') && /ano\s*novo|1º?\s*(?:de)?\s*janeiro/i.test(m.rtxt || '')) {
+          closed.add(1);
+        }
+        let hasClosedNearby = false;
+        for (let k = idx - offRun + 1; k <= idx; k++) {
+          const dayNum = k + 1;
+          if (closed.has(dayNum) || closed.has(dayNum - 1) || closed.has(dayNum + 1)) {
+            hasClosedNearby = true;
+            break;
+          }
+        }
+        const isSeqViolation = !hasClosedNearby && ((m.pairs === false && maxOffs === 1 && offRun >= 2) || offRun > maxOffs);
+
         if (
-          m.pairs === false &&
-          idx > 0 &&
+          !isClosed &&
+          !prevClosed &&
+          isSeqViolation &&
           code &&
           code !== 'FE' &&
           code !== 'AF' &&

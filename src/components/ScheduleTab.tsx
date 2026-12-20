@@ -14,6 +14,7 @@ import {
   isW,
   sh,
   statRow,
+  ymv,
   type ScheduleIssuesAnalysis,
 } from '../lib/engine';
 import { DW } from '../lib/presets';
@@ -149,6 +150,173 @@ export function ScheduleTab({
     }
   };
 
+  const exportPdfReport = () => {
+    const [year, monthNum] = ymv(state.ym);
+    const monthName = [
+      'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+      'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+    ][(monthNum - 1 + 12) % 12];
+
+    const win = window.open('', '_blank');
+    if (!win) {
+      onToast('Permita pop-ups para exportar o PDF.');
+      return;
+    }
+
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Escala - ${scale.name} (${monthName} ${year})</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 20px; color: #111; background: #fff; }
+    h1 { font-size: 20px; margin-bottom: 4px; text-align: center; }
+    h2 { font-size: 16px; margin-bottom: 12px; text-align: center; color: #555; }
+    .page-break { page-break-before: always; break-before: page; margin-top: 40px; }
+    table { border-collapse: collapse; width: 100%; font-size: 11px; margin-bottom: 20px; }
+    th, td { border: 1px solid #ccc; text-align: center; padding: 3px; }
+    th { background: #f0f2f5; font-weight: 600; }
+    th.n, td.n { text-align: left; padding-left: 6px; min-width: 100px; font-weight: 600; }
+    a { color: #2563eb; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .emp-sheet { max-width: 800px; margin: 0 auto; border: 1px solid #ddd; border-radius: 12px; padding: 20px; background: #fff; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+    .emp-title { font-size: 18px; font-weight: bold; text-align: center; margin-bottom: 4px; }
+    .emp-sub { font-size: 12px; text-align: center; color: #666; margin-bottom: 16px; }
+    .cal-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    .cal-table th { background: #23303d; color: #fff; padding: 6px; font-size: 12px; }
+    .cal-table td { height: 65px; vertical-align: top; border: 1px solid #d5d9de; padding: 4px; position: relative; }
+    .cal-num { font-size: 12px; font-weight: bold; display: block; margin-bottom: 2px; }
+    .cal-status { font-size: 11px; font-weight: bold; text-align: center; padding-top: 4px; }
+    .cal-sub { font-size: 9px; display: block; font-weight: normal; }
+    .top-link { display: inline-block; margin-bottom: 12px; font-size: 12px; color: #2563eb; }
+    @media print {
+      body { padding: 0; }
+      .no-print { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div style="text-align: right; margin-bottom: 10px;" class="no-print">
+    <button onclick="window.print()" style="background: #2563eb; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: bold;">🖨️ Imprimir / Salvar como PDF</button>
+  </div>
+
+  <h1>📅 ${scale.name}</h1>
+  <h2>Escala Geral — ${monthName} de ${year}</h2>
+  
+  <div style="overflow-x: auto;">
+    <table>
+      <thead>
+        <tr>
+          <th class="n">Funcionário</th>
+          ${hasHors ? '<th>HOR</th>' : ''}
+          ${Array.from({ length: D }, (_, i) => `<th>${i + 1}<br><small>${DW[dowOf(state.ym, i + 1)][0]}</small></th>`).join('')}
+          <th>Folgas</th>
+          <th>Seq.</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${scale.emps.map((emp) => {
+          const r = m.cells[emp.id] || Array(D).fill('');
+          const st = statRow(scale, m, r);
+          return `<tr>
+            <td class="n"><a href="#emp-${emp.id}">${emp.name}</a></td>
+            ${hasHors ? `<td><b>${emp.hor || ''}</b></td>` : ''}
+            ${Array.from({ length: D }, (_, idx) => {
+              const d = idx + 1;
+              const c = r[d - 1] || '';
+              const s = sh(scale, c);
+              const cx = scale.cxs.on && s && s.w ? ((m.cx || {})[emp.id] || [])[d - 1] || '' : '';
+              const rp = cx && cxT(scale, cx) === 'R';
+              const bg = rp ? '#ffd699' : s ? s.col : 'transparent';
+              return `<td style="background: ${bg};">${cx || c}</td>`;
+            }).join('')}
+            <td>${st.off}</td>
+            <td>${st.mx}</td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size: 12px; color: #666; text-align: center; margin-top: 10px;" class="no-print">
+    💡 Dica: Clique no nome de qualquer funcionário na tabela acima para ir direto à escala individual dele abaixo.
+  </p>
+
+  ${scale.emps.map((emp) => {
+    const row = m.cells[emp.id] || [];
+    const cxRow = m.cx?.[emp.id] || [];
+    const horObj = emp.hor ? scale.hors.find((h) => h.c === emp.hor) : undefined;
+    const horLabel = emp.hor ? (horObj && horObj.n !== horObj.c ? `Turno: ${horObj.c} (${horObj.n})` : `Turno: ${emp.hor}`) : '';
+    const subtitle = [emp.name.toUpperCase(), horLabel, scale.name].filter(Boolean).join('  |  ');
+
+    const firstDow = dowOf(state.ym, 1);
+    const trailingBlanks = (7 - ((firstDow + D) % 7)) % 7;
+    const dayCells: Array<{ day: number | null; code: string; s?: any; cxCode?: string }> = [];
+    for (let i = 0; i < firstDow; i++) dayCells.push({ day: null, code: '' });
+    for (let d = 1; d <= D; d++) {
+      const code = row[d - 1] || '';
+      const s = sh(scale, code);
+      const cxCode = scale.cxs.on && s?.w ? cxRow[d - 1] || '' : '';
+      dayCells.push({ day: d, code, s, cxCode });
+    }
+    for (let i = 0; i < trailingBlanks; i++) dayCells.push({ day: null, code: '' });
+
+    const weeks: Array<typeof dayCells> = [];
+    for (let i = 0; i < dayCells.length; i += 7) weeks.push(dayCells.slice(i, i + 7));
+
+    return `
+      <div id="emp-${emp.id}" class="page-break"></div>
+      <div class="emp-sheet">
+        <a href="#" class="top-link no-print">↑ Voltar ao topo (Escala Geral)</a>
+        <div class="emp-title">Escala Individual — ${monthName}/${year}</div>
+        <div class="emp-sub">${subtitle}</div>
+        
+        <table class="cal-table">
+          <thead>
+            <tr>${DW.map((d) => `<th>${d}</th>`).join('')}</tr>
+          </thead>
+          <tbody>
+            ${weeks.map((week) => `
+              <tr>
+                ${week.map((cell) => {
+                  if (cell.day === null) return `<td style="background: #f8f9fa;"></td>`;
+                  const s = cell.s;
+                  const upper = cell.code.toUpperCase();
+                  let bg = '#fff';
+                  let fg = '#333';
+                  let label = upper;
+                  if (upper === 'FE') { bg = '#e6f0fa'; fg = '#1d65a6'; label = 'FÉRIAS'; }
+                  else if (upper === 'FF') { bg = '#fef3d1'; fg = '#b57f14'; label = 'FOLGA FERIADO'; }
+                  else if (s?.w) {
+                    bg = '#ebf7ec'; fg = '#1e7e34';
+                    label = upper === 'T' || /^trab/i.test(s.n || '') ? 'TRABALHA' : s.n.toUpperCase();
+                  } else if (upper === 'F') { bg = '#fdecec'; fg = '#d93025'; label = 'FOLGA'; }
+                  else if (upper === 'AT' || upper === 'A') { bg = '#fff6d6'; fg = '#9a6700'; label = 'ATESTADO'; }
+                  else if (s) { bg = '#f2edfe'; fg = '#5b21b6'; label = s.n.toUpperCase(); }
+
+                  return `<td style="background: ${bg}; color: ${fg};">
+                    <span class="cal-num">${cell.day}</span>
+                    <div class="cal-status">
+                      <span>${label}</span>
+                      ${cell.cxCode ? `<span class="cal-sub">CX ${cell.cxCode}</span>` : ''}
+                    </div>
+                  </td>`;
+                }).join('')}
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }).join('')}
+
+</body>
+</html>`;
+
+    win.document.write(html);
+    win.document.close();
+  };
+
   return (
     <>
       <div className="card">
@@ -172,6 +340,9 @@ export function ScheduleTab({
           <div className="row" style={{ marginTop: 8 }}>
             <button type="button" onClick={copyCsv}>
               Copiar CSV
+            </button>
+            <button type="button" onClick={exportPdfReport}>
+              📄 Exportar PDF
             </button>
             <button
               type="button"

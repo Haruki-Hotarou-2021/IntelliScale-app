@@ -173,7 +173,7 @@ async function tryGeminiModel(
   }
 }
 
-export async function createApp() {
+async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
@@ -501,13 +501,9 @@ Regras da resposta:
     });
   }
 
-  return app;
-}
-
-if (!process.env.VERCEL) {
-  createApp().then((app) => {
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Server running on http://localhost:${PORT}`);
-    });
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: ${GEMINI_PRIMARY_MODEL}, ${GEMINI_SECONDARY_MODEL} | SDK: @google/genai v2.4.0`);
   });
 }
+
+startServer();

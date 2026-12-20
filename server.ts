@@ -103,7 +103,7 @@ async function tryGeminiModel(
         },
       }),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Tempo limite do Gemini (12s); acionando OpenRouter.')), 12000),
+        setTimeout(() => reject(new Error('Tempo limite do Gemini (20s); acionando OpenRouter.')), 20000),
       ),
     ]);
     const raw = response.text || '';
@@ -156,10 +156,10 @@ async function callOpenRouter(
   documents.forEach((url, i) => parts.push({ type: 'file', file: { filename: `documento-${i + 1}.pdf`, file_data: url } }));
   const referer = (process.env.APP_URL || 'https://intelliscale-chi.vercel.app').trim();
   let lastError = 'Nenhum modelo gratuito do OpenRouter respondeu.';
-  const deadline = Date.now() + (hasMedia ? 40000 : 38000);
+  const deadline = Date.now() + (hasMedia ? 30000 : 30000);
   for (const model of models) {
     const remaining = deadline - Date.now();
-    if (remaining < 2500) break;
+    if (remaining < 1500) break;
     try {
       const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -173,7 +173,7 @@ async function callOpenRouter(
           model, temperature: 0.1, max_tokens: maxTokens,
           messages: [{ role: 'user', content: hasMedia ? parts : prompt }],
         }),
-        signal: AbortSignal.timeout(Math.min(18000, remaining)),
+        signal: AbortSignal.timeout(Math.min(12000, remaining)),
       });
       if (!response.ok) {
         const detail = await response.text().catch(() => '');

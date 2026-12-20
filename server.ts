@@ -92,15 +92,20 @@ async function tryGeminiModel(
 
   const ai = new GoogleGenAI({ apiKey });
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: [{ role: 'user', parts }],
-      config: {
-        systemInstruction: 'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
-        responseMimeType: 'application/json',
-        temperature: 0.1,
-      },
-    });
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: [{ role: 'user', parts }],
+        config: {
+          systemInstruction: 'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Tempo limite do Gemini (12s); acionando OpenRouter.')), 12000),
+      ),
+    ]);
     const raw = response.text || '';
     if (!raw.trim()) return { error: 'Resposta vazia do Gemini.' };
     const parsed = extractJsonObject(raw);
@@ -151,7 +156,7 @@ async function callOpenRouter(
   documents.forEach((url, i) => parts.push({ type: 'file', file: { filename: `documento-${i + 1}.pdf`, file_data: url } }));
   const referer = (process.env.APP_URL || 'https://intelliscale-chi.vercel.app').trim();
   let lastError = 'Nenhum modelo gratuito do OpenRouter respondeu.';
-  const deadline = Date.now() + (hasMedia ? 55000 : 45000);
+  const deadline = Date.now() + (hasMedia ? 40000 : 38000);
   for (const model of models) {
     const remaining = deadline - Date.now();
     if (remaining < 2500) break;
@@ -168,7 +173,7 @@ async function callOpenRouter(
           model, temperature: 0.1, max_tokens: maxTokens,
           messages: [{ role: 'user', content: hasMedia ? parts : prompt }],
         }),
-        signal: AbortSignal.timeout(Math.min(25000, remaining)),
+        signal: AbortSignal.timeout(Math.min(18000, remaining)),
       });
       if (!response.ok) {
         const detail = await response.text().catch(() => '');

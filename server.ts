@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import { GoogleGenAI } from '@google/genai';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -8,17 +7,6 @@ import { createServer as createViteServer } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
-const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
-const GEMINI_SECONDARY_MODEL = 'gemini-3.5-flash-lite';
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' }, timeout: 65000 },
-  });
-}
 
 function getFirebaseApiKey(): string {
   try {
@@ -173,17 +161,74 @@ async function tryGeminiModel(
   }
 }
 
+
+async function callOpenRouter(
+  prompt: string,
+  images: string[] = [],
+  documents: string[] = [],
+  maxTokens = 8000,
+): Promise<{ data?: Record<string, unknown>; model?: string; error?: string }> {
+  const apiKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  if (!apiKey) return { error: 'OPENROUTER_API_KEY não está configurada.' };
+  const hasMedia = images.length > 0 || documents.length > 0;
+  const models = hasMedia
+    ? ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'openrouter/free']
+    : ['openrouter/free', 'nvidia/nemotron-3.5-lightning:free', 'google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'];
+  const parts: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
+  images.forEach((url) => parts.push({ type: 'image_url', image_url: { url } }));
+  documents.forEach((url, i) => parts.push({ type: 'file', file: { filename: `documento-${i + 1}.pdf`, file_data: url } }));
+  const referer = (process.env.APP_URL || 'https://intelliscale-chi.vercel.app').trim();
+  let lastError = 'Nenhum modelo gratuito do OpenRouter respondeu.';
+  const deadline = Date.now() + (hasMedia ? 55000 : 45000);
+  for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining < 2500) break;
+    try {
+      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': referer,
+          'X-Title': 'IntelliScale - Escala de Funcionários',
+        },
+        body: JSON.stringify({
+          model, temperature: 0.1, max_tokens: maxTokens,
+          messages: [{ role: 'user', content: hasMedia ? parts : prompt }],
+        }),
+        signal: AbortSignal.timeout(Math.min(25000, remaining)),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        lastError = `OpenRouter (${response.status}): ${detail.slice(0, 220)}`;
+        continue;
+      }
+      const payload = await response.json() as {
+        choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+      };
+      const value = payload.choices?.[0]?.message?.content;
+      const raw = typeof value === 'string' ? value : Array.isArray(value)
+        ? value.map((part) => part.text || '').join('\\n') : '';
+      if (!raw.trim()) { lastError = `Resposta vazia do modelo ${model}.`; continue; }
+      const parsed = extractJsonObject(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lastError = `O modelo ${model} não retornou JSON válido.`; continue;
+      }
+      return { data: parsed as Record<string, unknown>, model };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Falha de comunicação com o OpenRouter.';
+    }
+  }
+  return { error: lastError };
+}
+
 export async function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/config', (_req, res) => {
-    const hasGemini = Boolean((process.env.GEMINI_API_KEY || '').trim());
-    const hasOpenRouter = Boolean((process.env.OPENROUTER_API_KEY || '').trim());
-    res.json({
-      aiConfigured: hasGemini || hasOpenRouter,
-    });
+    res.json({ aiConfigured: Boolean((process.env.OPENROUTER_API_KEY || '').trim()) });
   });
 
   app.post('/api/ai-rules', async (req, res) => {
@@ -194,188 +239,29 @@ export async function createApp() {
       res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
       return;
     }
-
-    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
-    const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
-    if (!geminiKey && !openRouterKey) {
-      res.status(503).json({
-        error: 'Nenhum provedor de interpretação configurado no servidor.',
-      });
-      return;
-    }
-
     const body = req.body as { prompt?: unknown; images?: unknown; documents?: unknown };
     const prompt = typeof body?.prompt === 'string' ? body.prompt.slice(0, 45000) : '';
-    const rawImages = Array.isArray(body?.images) ? body.images : [];
-    const images = rawImages
-      .filter(
-        (x): x is string =>
-          typeof x === 'string' && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(x),
-      )
-      .slice(0, 3);
-    const rawDocs = Array.isArray(body?.documents) ? body.documents : [];
-    const documents = rawDocs
-      .filter(
-        (x): x is string =>
-          typeof x === 'string' && /^data:application\/pdf;base64,/i.test(x),
-      )
-      .slice(0, 2);
-
+    const images = Array.isArray(body?.images)
+      ? body.images.filter((x): x is string => typeof x === 'string' && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(x)).slice(0, 3)
+      : [];
+    const documents = Array.isArray(body?.documents)
+      ? body.documents.filter((x): x is string => typeof x === 'string' && /^data:application\/pdf;base64,/i.test(x)).slice(0, 2)
+      : [];
     if (!prompt.trim() && images.length === 0 && documents.length === 0) {
       res.status(400).json({ error: 'Envie texto, PDF ou imagens para interpretar.' });
       return;
     }
-
-    // 1. Primary: gemini-4-hydrogen (low thinking) for accurate reading of any schedule format, with gemini-3.5-flash-lite secondary
-    let geminiError = '';
-    if (geminiKey) {
-      const hasAttachmentMedia = images.length > 0 || documents.length > 0;
-      const primary = await tryGeminiModel(
-        GEMINI_PRIMARY_MODEL,
-        hasAttachmentMedia ? 'medium' : 'low',
-        prompt,
-        images,
-        documents,
-      );
-      if (primary.data) {
-        res.json({ data: primary.data, model: GEMINI_PRIMARY_MODEL });
-        return;
-      }
-      geminiError = primary.error || 'Modelo principal indisponível.';
-
-      const secondary = await tryGeminiModel(
-        GEMINI_SECONDARY_MODEL,
-        'minimal',
-        prompt,
-        images,
-        documents,
-      );
-      if (secondary.data) {
-        res.json({ data: secondary.data, model: GEMINI_SECONDARY_MODEL });
-        return;
-      }
-      geminiError = secondary.error || geminiError;
-    }
-
-    // 2. Fallback only if Gemini is unavailable/failed: OpenRouter free
-    if (!openRouterKey) {
-      res.status(502).json({
-        error: geminiError || 'Não foi possível interpretar agora, tente novamente.',
-      });
+    const result = await callOpenRouter(
+      'Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Você é especialista em escalas de trabalho.\\n\\n' + prompt,
+      images,
+      documents,
+      8000,
+    );
+    if (!result.data) {
+      res.status(502).json({ error: result.error || 'Não foi possível interpretar os dados.' });
       return;
     }
-
-    const contentParts: Array<
-      | { type: 'text'; text: string }
-      | { type: 'image_url'; image_url: { url: string } }
-    > = [{ type: 'text', text: prompt }];
-
-    for (const imgUrl of images) {
-      contentParts.push({ type: 'image_url', image_url: { url: imgUrl } });
-    }
-
-    const modelsToTry =
-      images.length > 0
-        ? [
-            'google/gemma-4-26b-a4b-it:free',
-            'google/gemma-4-31b-it:free',
-            'nvidia/nemotron-3.5-super-vl:free',
-            'meta/muse-ember-1.1:free',
-            'openrouter/free',
-          ]
-        : [
-            'openrouter/free',
-            'nvidia/nemotron-3.5-lightning:free',
-            'google/gemma-4-26b-a4b-it:free',
-            'google/gemma-4-31b-it:free',
-          ];
-
-    const instructionPrefix =
-      'Instrução obrigatória: responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra.\n\n';
-    const userContent =
-      images.length > 0
-        ? [
-            { type: 'text' as const, text: instructionPrefix + prompt },
-            ...contentParts.slice(1),
-          ]
-        : instructionPrefix + prompt;
-
-    const referer = (process.env.APP_URL || 'http://localhost:3000').trim();
-    let lastError = geminiError || 'Não foi possível interpretar agora, tente novamente.';
-    const deadline = Date.now() + (images.length > 0 ? 25000 : 20000);
-
-    for (const model of modelsToTry) {
-      const remaining = deadline - Date.now();
-      if (remaining < 2000) break;
-
-      try {
-        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${openRouterKey}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': referer,
-            'X-Title': 'Escala de Funcionários',
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            max_tokens: 8000,
-            messages: [
-              {
-                role: 'user',
-                content: userContent,
-              },
-            ],
-          }),
-          signal: AbortSignal.timeout(Math.min(images.length > 0 ? 25000 : 18000, remaining)),
-        });
-
-        if (!response.ok) {
-          const errText = await response.text().catch(() => '');
-          lastError = `Erro ao interpretar (${response.status}): ${errText.slice(0, 120)}`;
-          continue;
-        }
-
-        const payload = (await response.json()) as {
-          choices?: Array<{
-            message?: {
-              content?: string | Array<{ type?: string; text?: string }>;
-            };
-          }>;
-        };
-        const msgContent = payload?.choices?.[0]?.message?.content;
-        const rawContent =
-          typeof msgContent === 'string'
-            ? msgContent
-            : Array.isArray(msgContent)
-              ? msgContent
-                  .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-                  .join('\n')
-              : '';
-        if (!rawContent.trim()) {
-          lastError = 'Resposta vazia ao interpretar os dados.';
-          continue;
-        }
-
-        const parsed = extractJsonObject(rawContent);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          lastError = 'Não foi possível estruturar os dados enviados.';
-          continue;
-        }
-
-        res.json({ data: parsed, model });
-        return;
-      } catch (err) {
-        if (err instanceof Error && err.name === 'TimeoutError') {
-          lastError = 'Tempo limite excedido ao interpretar os dados.';
-        } else {
-          lastError = err instanceof Error ? err.message : 'Erro ao interpretar os dados.';
-        }
-      }
-    }
-
-    res.status(502).json({ error: lastError });
+    res.json({ data: result.data, model: result.model, provider: 'openrouter' });
   });
 
   app.post('/api/ai-issues', async (req, res) => {
@@ -386,105 +272,37 @@ export async function createApp() {
       res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
       return;
     }
-
-    const body = req.body as {
-      scaleName?: unknown;
-      ym?: unknown;
-      rulesText?: unknown;
-      issues?: unknown;
-    };
+    const body = req.body as { scaleName?: unknown; ym?: unknown; rulesText?: unknown; issues?: unknown };
     const scaleName = typeof body?.scaleName === 'string' ? body.scaleName.slice(0, 80) : 'Escala';
     const ym = typeof body?.ym === 'string' ? body.ym.slice(0, 12) : '';
     const rulesText = typeof body?.rulesText === 'string' ? body.rulesText.slice(0, 1500) : '';
     const issues = Array.isArray(body?.issues) ? body.issues.slice(0, 60) : [];
-
     if (issues.length === 0) {
       res.json({ data: { summary: 'Nenhuma falta ou conflito encontrado.', items: [] } });
       return;
     }
+    const prompt = `Você é um analista de escalas de trabalho. Analise as faltas, desvios de cobertura e conflitos na escala "${scaleName}" (${ym}) e explique cada ponto em português do Brasil.
 
-    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
-    const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
-    if (!geminiKey && !openRouterKey) {
-      res.status(503).json({ error: 'Serviço de análise não configurado.' });
-      return;
-    }
-
-    const prompt = `Você é um analista de escalas de trabalho. Analise a lista objetiva de faltas, desvios de cobertura e conflitos detectados na escala "${scaleName}" (${ym}) e explique cada ponto de forma clara, direta e prática em português do Brasil para o gestor.
-
-Regras escritas pelo usuário (contexto):
+Regras escritas pelo usuário:
 ${rulesText || '(nenhuma regra escrita informada)'}
 
-Faltas e conflitos detectados (dados exatos):
+Faltas e conflitos detectados:
 ${JSON.stringify(issues)}
 
-Responda EXCLUSIVAMENTE com um objeto JSON válido neste formato:
+Responda EXCLUSIVAMENTE com JSON válido:
 {
-  "summary": "Resumo claro em 1 ou 2 frases sobre o total e os principais pontos da escala.",
+  "summary": "Resumo claro em 1 ou 2 frases.",
   "items": [
-    {
-      "title": "Título curto com o(s) dia(s) e o problema (ex.: Dia 14 (Dom) · Mesma seção folgando juntos)",
-      "detail": "Explicação clara citando nomes exatos, horários/turnos ou quantidades encontradas vs mínimo esperado.",
-      "suggestion": "Sugestão prática curta de ajuste manual (ex.: trocar a folga de Fulano para o dia 15)."
-    }
+    { "title": "Título curto com dia e problema", "detail": "Explicação citando nomes e quantidades exatas.", "suggestion": "Sugestão prática de ajuste." }
   ]
 }
-Regras da resposta:
-- Agrupe ocorrências repetidas do mesmo tipo quando fizer sentido (ex.: dias seguidos ou lista de dias no mesmo horário), sem omitir nenhum funcionário ou conflito importante.
-- Nunca invente dias, números ou nomes que não estejam nos dados.
-- Nunca use termos técnicos de programação ou nomes de campos internos.`;
-
-    if (geminiKey) {
-      const primary = await tryGeminiModel(GEMINI_PRIMARY_MODEL, 'low', prompt, [], []);
-      if (primary.data) {
-        res.json({ data: primary.data, model: GEMINI_PRIMARY_MODEL });
-        return;
-      }
-      const secondary = await tryGeminiModel(GEMINI_SECONDARY_MODEL, 'minimal', prompt, [], []);
-      if (secondary.data) {
-        res.json({ data: secondary.data, model: GEMINI_SECONDARY_MODEL });
-        return;
-      }
+Não invente dias, números ou nomes. Não omita conflitos importantes.`;
+    const result = await callOpenRouter(prompt, [], [], 3500);
+    if (!result.data) {
+      res.status(502).json({ error: result.error || 'Não foi possível detalhar as faltas agora.' });
+      return;
     }
-
-    if (openRouterKey) {
-      const referer = (process.env.APP_URL || 'http://localhost:3000').trim();
-      for (const model of ['openrouter/free', 'google/gemma-4-26b-a4b-it:free']) {
-        try {
-          const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${openRouterKey}`,
-              'Content-Type': 'application/json',
-              'HTTP-Referer': referer,
-              'X-Title': 'Escala de Funcionários',
-            },
-            body: JSON.stringify({
-              model,
-              temperature: 0.1,
-              max_tokens: 3000,
-              messages: [{ role: 'user', content: prompt }],
-            }),
-            signal: AbortSignal.timeout(18000),
-          });
-          if (!response.ok) continue;
-          const payload = (await response.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const raw = payload?.choices?.[0]?.message?.content || '';
-          if (!raw.trim()) continue;
-          const parsed = extractJsonObject(raw);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            res.json({ data: parsed, model });
-            return;
-          }
-        } catch {
-          // try next
-        }
-      }
-    }
-
-    res.status(502).json({ error: 'Não foi possível detalhar as faltas agora.' });
+    res.json({ data: result.data, model: result.model, provider: 'openrouter' });
   });
 
   if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {

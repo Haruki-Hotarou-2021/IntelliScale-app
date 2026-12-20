@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import { GoogleGenAI } from '@google/genai';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -74,48 +73,6 @@ function parsePdfDataUrl(dataUrl: string): { mime_type: string; data: string } |
   const m = dataUrl.match(/^data:(application\/pdf);base64,(.+)$/i);
   if (!m) return null;
   return { mime_type: 'application/pdf', data: m[2] };
-}
-
-async function tryGeminiModel(
-  prompt: string,
-  images: string[],
-  documents: string[],
-): Promise<{ data?: Record<string, unknown>; error?: string }> {
-  const apiKey = (process.env.GOOGLE_GEMINI_API_KEY || '').trim();
-  if (!apiKey) return { error: 'GOOGLE_GEMINI_API_KEY não está configurada.' };
-
-  const parts: any[] = [{ text: prompt }];
-  for (const url of [...images, ...documents]) {
-    const match = url.match(/^data:([^;]+);base64,(.+)$/i);
-    if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
-  }
-
-  const ai = new GoogleGenAI({ apiKey });
-  try {
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [{ role: 'user', parts }],
-        config: {
-          systemInstruction: 'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Tempo limite do Gemini (20s); acionando OpenRouter.')), 20000),
-      ),
-    ]);
-    const raw = response.text || '';
-    if (!raw.trim()) return { error: 'Resposta vazia do Gemini.' };
-    const parsed = extractJsonObject(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { error: 'Formato JSON inválido retornado pelo Gemini.' };
-    }
-    return { data: parsed as Record<string, unknown> };
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : 'Gemini indisponível.' };
-  }
 }
 
 async function callPrimaryThenFallback(

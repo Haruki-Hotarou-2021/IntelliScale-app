@@ -124,19 +124,10 @@ async function callPrimaryThenFallback(
   documents: string[] = [],
   maxTokens = 8000,
 ): Promise<{ data?: Record<string, unknown>; model?: string; provider?: string; fallbackReason?: string; error?: string }> {
-  const primary = await tryGeminiModel(prompt, images, documents);
-  if (primary.data) return { data: primary.data, model: 'gemini-2.5-flash', provider: 'gemini' };
-
-  const fallback = await callOpenRouter(prompt, images, documents, maxTokens);
-  if (fallback.data) {
-    return {
-      data: fallback.data,
-      model: fallback.model,
-      provider: 'openrouter',
-      fallbackReason: primary.error || 'Gemini indisponível.',
-    };
-  }
-  return { error: `Gemini falhou: ${primary.error || 'erro desconhecido'}. OpenRouter também falhou: ${fallback.error || 'erro desconhecido'}.` };
+  // Modo temporário de diagnóstico: usar somente OpenRouter, sem tentar Gemini.
+  const result = await callOpenRouter(prompt, images, documents, maxTokens);
+  if (!result.data) return { error: result.error || 'OpenRouter indisponível.' };
+  return { data: result.data, model: result.model, provider: 'openrouter' };
 }
 
 async function callOpenRouter(
@@ -205,7 +196,7 @@ export async function createApp() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/config', (_req, res) => {
-    res.json({ aiConfigured: Boolean((process.env.GOOGLE_GEMINI_API_KEY || '').trim() || (process.env.OPENROUTER_API_KEY || '').trim()), primaryProvider: 'gemini', fallbackProvider: 'openrouter' });
+    res.json({ aiConfigured: Boolean((process.env.OPENROUTER_API_KEY || '').trim()), primaryProvider: 'openrouter', fallbackProvider: null });
   });
 
   app.post('/api/ai-rules', async (req, res) => {
@@ -305,7 +296,7 @@ Não invente dias, números ou nomes. Não omita conflitos importantes.`;
 if (!process.env.VERCEL) {
   createApp().then((app) => {
     app.listen(PORT, '0.0.0.0', () => {
-      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: Gemini 2.5 Flash -> OpenRouter fallback | SDK: @google/genai`);
+      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: OpenRouter only (temporary diagnostic mode)`);
     });
   });
 }

@@ -3,7 +3,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/[...path].ts": {
-      "maxDuration": 60
+      "maxDuration": 300
     }
   },
   "rewrites": [

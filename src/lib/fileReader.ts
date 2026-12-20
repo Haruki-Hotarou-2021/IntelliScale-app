@@ -189,7 +189,7 @@ async function extractPdfRawContent(file: File): Promise<{
 
   const text = pageTexts.join('\n\n');
   let pdfDataUrl: string | undefined;
-  if (file.size <= 4 * 1024 * 1024) {
+  if (false) {
     const rawUrl = await blobToDataUrl(file).catch(() => '');
     const b64Idx = rawUrl.indexOf(';base64,');
     if (b64Idx >= 0) {
@@ -198,10 +198,10 @@ async function extractPdfRawContent(file: File): Promise<{
   }
 
   const renderedImages: string[] = [];
-  if (text.trim().length < 80 || !pdfDataUrl) {
+  {
     for (const page of pages.slice(0, 3)) {
       const v0 = page.getViewport({ scale: 1 });
-      const scale = Math.min(2.5, 1800 / Math.max(v0.width || 1, v0.height || 1));
+      const scale = Math.min(2, 1400 / Math.max(v0.width || 1, v0.height || 1));
       const v = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(v.width));
@@ -211,7 +211,7 @@ async function extractPdfRawContent(file: File): Promise<{
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport: v, canvas }).promise;
-        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
+        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.72));
         if (blob) renderedImages.push(await blobToDataUrl(blob));
       }
     }
@@ -296,9 +296,7 @@ export async function prepareUploadedFiles(files: File[]): Promise<PreparedAttac
       if (isPdfFile(file)) {
         try {
           const pdfRes = await extractPdfRawContent(file);
-          if (pdfRes.pdfDataUrl && documents.length < 2) {
-            documents.push(pdfRes.pdfDataUrl);
-          }
+          // PDFs are sent as extracted text plus compressed page images; avoid oversized/unsupported raw PDF payloads.
           if (pdfRes.text.trim()) {
             textSections.push(`\n[PDF ${file.name.slice(0, 32)}]\n${pdfRes.text}`);
           }
@@ -306,7 +304,7 @@ export async function prepareUploadedFiles(files: File[]): Promise<PreparedAttac
             if (images.length < 3) images.push(img);
           }
         } catch {
-          if (file.size <= 4 * 1024 * 1024 && documents.length < 2) {
+          if (false && file.size <= 4 * 1024 * 1024 && documents.length < 2) {
             const rawUrl = await blobToDataUrl(file).catch(() => '');
             const b64Idx = rawUrl.indexOf(';base64,');
             if (b64Idx >= 0) {

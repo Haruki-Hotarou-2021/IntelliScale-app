@@ -188,14 +188,7 @@ async function extractPdfRawContent(file: File): Promise<{
   }
 
   const text = pageTexts.join('\n\n');
-  let pdfDataUrl: string | undefined;
-  if (false) {
-    const rawUrl = await blobToDataUrl(file).catch(() => '');
-    const b64Idx = rawUrl.indexOf(';base64,');
-    if (b64Idx >= 0) {
-      pdfDataUrl = 'data:application/pdf;base64,' + rawUrl.slice(b64Idx + 8);
-    }
-  }
+
 
   const renderedImages: string[] = [];
   {
@@ -217,7 +210,7 @@ async function extractPdfRawContent(file: File): Promise<{
     }
   }
 
-  return { text, renderedImages, pdfDataUrl };
+  return { text, renderedImages };
 }
 
 async function extractSpreadsheetRawText(file: File): Promise<string> {
@@ -304,13 +297,7 @@ export async function prepareUploadedFiles(files: File[]): Promise<PreparedAttac
             if (images.length < 3) images.push(img);
           }
         } catch {
-          if (false && file.size <= 4 * 1024 * 1024 && documents.length < 2) {
-            const rawUrl = await blobToDataUrl(file).catch(() => '');
-            const b64Idx = rawUrl.indexOf(';base64,');
-            if (b64Idx >= 0) {
-              documents.push('data:application/pdf;base64,' + rawUrl.slice(b64Idx + 8));
-            }
-          }
+
         }
         continue;
       }

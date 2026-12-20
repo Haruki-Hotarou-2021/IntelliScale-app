@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { GoogleGenAI } from '@google/genai';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -76,91 +77,62 @@ function parsePdfDataUrl(dataUrl: string): { mime_type: string; data: string } |
 }
 
 async function tryGeminiModel(
-  model: string,
-  thinkingLevel: 'minimal' | 'low' | 'medium',
   prompt: string,
   images: string[],
   documents: string[],
-): Promise<{ data?: Record<string, unknown>; error?: string; rateLimited?: boolean }> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    return { error: 'Chave Gemini não configurada.' };
+): Promise<{ data?: Record<string, unknown>; error?: string }> {
+  const apiKey = (process.env.GOOGLE_GEMINI_API_KEY || '').trim();
+  if (!apiKey) return { error: 'GOOGLE_GEMINI_API_KEY não está configurada.' };
+
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  for (const url of [...images, ...documents]) {
+    const match = url.match(/^data:([^;]+);base64,(.+)$/i);
+    if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
   }
 
-  const parsedImages = images
-    .map(parseImageDataUrl)
-    .filter((x): x is { mime_type: string; data: string } => Boolean(x));
-  const parsedDocs = documents
-    .map(parsePdfDataUrl)
-    .filter((x): x is { mime_type: string; data: string } => Boolean(x));
-
-  const hasMedia = parsedImages.length > 0 || parsedDocs.length > 0;
-  const input = hasMedia
-    ? [
-        ...parsedDocs.map((doc) => ({
-          type: 'document' as const,
-          mime_type: doc.mime_type,
-          data: doc.data,
-        })),
-        ...parsedImages.map((img) => ({
-          type: 'image' as const,
-          mime_type: img.mime_type,
-          data: img.data,
-        })),
-        { type: 'text' as const, text: prompt },
-      ]
-    : prompt;
-
-  const isSecondary = model === GEMINI_SECONDARY_MODEL;
-  const timeoutMs = hasMedia ? (isSecondary ? 25000 : 56000) : isSecondary ? 15000 : 28000;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
+  const ai = new GoogleGenAI({ apiKey });
   try {
-    const interaction = await Promise.race([
-      ai.interactions.create({
-        model,
-        input,
-        system_instruction:
-          'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
-        generation_config: {
-          thinking_level: thinkingLevel,
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-        },
-        store: false,
-      }),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Tempo limite ao interpretar os dados.')), timeoutMs);
-      }),
-    ]);
-
-    const rawText = interaction.output_text || '';
-    if (!rawText.trim()) {
-      return { error: 'Resposta vazia do modelo principal.' };
-    }
-
-    const parsed = extractJsonObject(rawText);
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: [{ role: 'user', parts }],
+      config: {
+        systemInstruction: 'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+      },
+    });
+    const raw = response.text || '';
+    if (!raw.trim()) return { error: 'Resposta vazia do Gemini.' };
+    const parsed = extractJsonObject(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { error: 'Formato JSON inválido retornado pelo modelo principal.' };
+      return { error: 'Formato JSON inválido retornado pelo Gemini.' };
     }
-
     return { data: parsed as Record<string, unknown> };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Modelo principal indisponível.';
-    const rateLimited = /429|rate limit|resource_exhausted|quota/i.test(msg);
-    return {
-      error: rateLimited
-        ? 'Limite temporário de leituras atingido. Aguarde alguns instantes e tente novamente.'
-        : msg,
-      rateLimited,
-    };
-  } finally {
-    if (timer) clearTimeout(timer);
+    return { error: err instanceof Error ? err.message : 'Gemini indisponível.' };
   }
 }
 
+async function callPrimaryThenFallback(
+  prompt: string,
+  images: string[] = [],
+  documents: string[] = [],
+  maxTokens = 8000,
+): Promise<{ data?: Record<string, unknown>; model?: string; provider?: string; fallbackReason?: string; error?: string }> {
+  const primary = await tryGeminiModel(prompt, images, documents);
+  if (primary.data) return { data: primary.data, model: 'gemini-2.5-flash', provider: 'gemini' };
+
+  const fallback = await callOpenRouter(prompt, images, documents, maxTokens);
+  if (fallback.data) {
+    return {
+      data: fallback.data,
+      model: fallback.model,
+      provider: 'openrouter',
+      fallbackReason: primary.error || 'Gemini indisponível.',
+    };
+  }
+  return { error: `Gemini falhou: ${primary.error || 'erro desconhecido'}. OpenRouter também falhou: ${fallback.error || 'erro desconhecido'}.` };
+}
 
 async function callOpenRouter(
   prompt: string,
@@ -228,7 +200,7 @@ export async function createApp() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/config', (_req, res) => {
-    res.json({ aiConfigured: Boolean((process.env.OPENROUTER_API_KEY || '').trim()) });
+    res.json({ aiConfigured: Boolean((process.env.GOOGLE_GEMINI_API_KEY || '').trim() || (process.env.OPENROUTER_API_KEY || '').trim()), primaryProvider: 'gemini', fallbackProvider: 'openrouter' });
   });
 
   app.post('/api/ai-rules', async (req, res) => {
@@ -251,7 +223,7 @@ export async function createApp() {
       res.status(400).json({ error: 'Envie texto, PDF ou imagens para interpretar.' });
       return;
     }
-    const result = await callOpenRouter(
+    const result = await callPrimaryThenFallback(
       'Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Você é especialista em escalas de trabalho.\\n\\n' + prompt,
       images,
       documents,
@@ -261,7 +233,7 @@ export async function createApp() {
       res.status(502).json({ error: result.error || 'Não foi possível interpretar os dados.' });
       return;
     }
-    res.json({ data: result.data, model: result.model, provider: 'openrouter' });
+    res.json({ data: result.data, model: result.model, provider: result.provider, fallbackReason: result.fallbackReason });
   });
 
   app.post('/api/ai-issues', async (req, res) => {
@@ -297,12 +269,12 @@ Responda EXCLUSIVAMENTE com JSON válido:
   ]
 }
 Não invente dias, números ou nomes. Não omita conflitos importantes.`;
-    const result = await callOpenRouter(prompt, [], [], 3500);
+    const result = await callPrimaryThenFallback(prompt, [], [], 3500);
     if (!result.data) {
       res.status(502).json({ error: result.error || 'Não foi possível detalhar as faltas agora.' });
       return;
     }
-    res.json({ data: result.data, model: result.model, provider: 'openrouter' });
+    res.json({ data: result.data, model: result.model, provider: result.provider, fallbackReason: result.fallbackReason });
   });
 
   if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
@@ -327,7 +299,7 @@ Não invente dias, números ou nomes. Não omita conflitos importantes.`;
 if (!process.env.VERCEL) {
   createApp().then((app) => {
     app.listen(PORT, '0.0.0.0', () => {
-      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: ${GEMINI_PRIMARY_MODEL}, ${GEMINI_SECONDARY_MODEL} | SDK: @google/genai v2.4.0`);
+      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: Gemini 2.5 Flash -> OpenRouter fallback | SDK: @google/genai`);
     });
   });
 }

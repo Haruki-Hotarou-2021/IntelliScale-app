@@ -84,7 +84,7 @@ async function tryGeminiModel(
   const apiKey = (process.env.GOOGLE_GEMINI_API_KEY || '').trim();
   if (!apiKey) return { error: 'GOOGLE_GEMINI_API_KEY não está configurada.' };
 
-  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  const parts: any[] = [{ text: prompt }];
   for (const url of [...images, ...documents]) {
     const match = url.match(/^data:([^;]+);base64,(.+)$/i);
     if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });

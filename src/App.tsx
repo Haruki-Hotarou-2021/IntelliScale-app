@@ -249,11 +249,32 @@ function ScheduleApp() {
       });
 
     fetch('/api/config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((cfg: { aiConfigured?: boolean } | null) => {
-        if (cfg) setAiConfigured(Boolean(cfg.aiConfigured));
+      .then(async (r) => {
+        if (!r.ok) {
+          console.warn(`[Escala] /api/config respondeu HTTP ${r.status}`);
+          return null;
+        }
+        const ct = r.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) {
+          console.warn(`[Escala] /api/config retornou conteúdo inesperado (${ct || 'sem content-type'})`);
+          return null;
+        }
+        return (await r.json()) as {
+          aiConfigured?: boolean;
+          provider?: string;
+          models?: string[];
+        };
       })
-      .catch(() => {});
+      .then((cfg) => {
+        if (!cfg) return;
+        setAiConfigured(Boolean(cfg.aiConfigured));
+        console.log(
+          `[Escala] IA configurada: ${cfg.aiConfigured ? 'sim' : 'não'} | Provedor: ${cfg.provider || '—'} | Modelos: ${(cfg.models || []).join(', ') || '—'}`,
+        );
+      })
+      .catch((err) => {
+        console.warn('[Escala] Falha ao consultar /api/config:', err);
+      });
 
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);

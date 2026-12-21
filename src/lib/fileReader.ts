@@ -305,7 +305,7 @@ export async function prepareUploadedFiles(files: File[]): Promise<PreparedAttac
           }
         } catch (err) {
           const reason = err instanceof Error ? err.message : 'erro desconhecido';
-          textSections.push(`\\n[ERRO AO LER PDF ${file.name.slice(0, 32)}: ${reason}]`);
+          textSections.push(`\n[ERRO AO LER PDF ${file.name.slice(0, 32)}: ${reason}]`);
         }
         continue;
       }

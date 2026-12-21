@@ -1748,7 +1748,7 @@ export async function callAiRules(params: {
     const reader = await import('./fileReader');
     prepared = await reader.prepareUploadedFiles(files);
     if (prepared.extractedText.includes('[ERRO AO LER PDF') && prepared.images.length === 0) {
-      const match = prepared.extractedText.match(/\\[ERRO AO LER PDF [^:]+: ([^\\]]+)\\]/);
+      const match = prepared.extractedText.match(/\[ERRO AO LER PDF [^:]+: ([^\]]+)\]/);
       return `não foi possível processar o PDF no navegador: ${match?.[1] || 'falha na extração ou renderização'}.`;
     }
   }
@@ -1827,21 +1827,45 @@ ${body}`;
         signal: controller.signal,
       });
 
-      const payload = (await res.json().catch(() => ({}))) as {
-        data?: Record<string, unknown>;
-        error?: string;
-      };
+      const rawText = await res.text().catch(() => '');
+      let payload: { data?: Record<string, unknown>; error?: string; model?: string } = {};
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText) as {
+            data?: Record<string, unknown>;
+            error?: string;
+            model?: string;
+          };
+        } catch {
+          console.error(`[Escala] /api/ai-rules retornou não-JSON (HTTP ${res.status}):`, rawText.slice(0, 200));
+        }
+      }
 
       if (!res.ok || !payload.data) {
-        aiFailureMsg = payload.error || 'não consegui interpretar agora, tente de novo.';
+        if (payload.error) {
+          aiFailureMsg = payload.error;
+        } else if (res.status === 404) {
+          aiFailureMsg = 'rota /api/ai-rules não encontrada no servidor (HTTP 404).';
+        } else if (res.status === 413) {
+          aiFailureMsg = 'arquivo enviado é muito grande para o servidor (HTTP 413).';
+        } else if (res.status === 504) {
+          aiFailureMsg = 'tempo limite do servidor esgotado (HTTP 504). Tente novamente.';
+        } else if (!res.ok) {
+          aiFailureMsg = `erro no servidor ao interpretar regras (HTTP ${res.status}).`;
+        } else {
+          aiFailureMsg = 'não consegui interpretar agora, tente de novo.';
+        }
       } else {
+        if (payload.model) {
+          console.log(`[Escala] Regras interpretadas pelo modelo: ${payload.model}`);
+        }
         j = payload.data;
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         aiFailureMsg = 'a leitura demorou demais para responder, tente novamente.';
       } else {
-        aiFailureMsg = 'não consegui interpretar agora, tente de novo.';
+        aiFailureMsg = 'falha de conexão ao interpretar as regras, tente de novo.';
       }
     } finally {
       window.clearTimeout(abortTimer);

@@ -330,7 +330,116 @@ export async function handleConfig(req: ApiRequest, res: ApiResponse) {
   });
 }
 
+function formatOpenRouterError(status: number, rawErr: string): string {
+  const lower = rawErr.toLowerCase();
+  if (lower.includes('content safety') || lower.includes('safety screen')) {
+    return `O filtro de segurança do provedor gratuito falhou temporariamente (${status}). Tente novamente em alguns segundos.`;
+  }
+  if (status === 429) {
+    return 'Limite temporário do provedor gratuito atingido (429). Aguarde alguns segundos e tente novamente.';
+  }
+  if (status === 401 || status === 403) {
+    return `Chave OPENROUTER_API_KEY inválida ou sem permissão (${status}).`;
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return `Provedor gratuito temporariamente indisponível (${status}). Tente novamente em alguns segundos.`;
+  }
+  return `Erro temporário ao interpretar com OpenRouter (${status}). Tente novamente.`;
+}
+
+async function tryOpenRouterModels(params: {
+  apiKey: string;
+  models: string[];
+  userContent:
+    | string
+    | Array<
+        | { type: 'text'; text: string }
+        | { type: 'image_url'; image_url: { url: string } }
+      >;
+  maxTokens: number;
+  deadline: number;
+  perModelTimeoutMs: number;
+}): Promise<{ data?: Record<string, unknown>; model?: string; error?: string }> {
+  const { apiKey, models, userContent, maxTokens, deadline, perModelTimeoutMs } = params;
+  const referer = getReferer();
+  let lastError = 'Não foi possível interpretar agora, tente novamente.';
+
+  for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining < 2500) break;
+
+    try {
+      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': referer,
+          'X-Title': 'Escala de Funcionários',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.1,
+          max_tokens: maxTokens,
+          messages: [{ role: 'user', content: userContent }],
+        }),
+        signal: AbortSignal.timeout(Math.min(perModelTimeoutMs, remaining)),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        console.error(`[ai-api] OpenRouter ${model} HTTP ${response.status}:`, errText.slice(0, 300));
+        lastError = formatOpenRouterError(response.status, errText);
+        continue;
+      }
+
+      const payload = (await response.json()) as {
+        model?: string;
+        choices?: Array<{
+          message?: {
+            content?: string | Array<{ type?: string; text?: string }>;
+          };
+        }>;
+      };
+      const msgContent = payload?.choices?.[0]?.message?.content;
+      const rawContent =
+        typeof msgContent === 'string'
+          ? msgContent
+          : Array.isArray(msgContent)
+            ? msgContent
+                .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+                .join('\n')
+            : '';
+      if (!rawContent.trim()) {
+        console.warn(`[ai-api] OpenRouter ${model} returned empty content`);
+        lastError = 'Resposta vazia ao interpretar os dados.';
+        continue;
+      }
+
+      const parsed = extractJsonObject(rawContent);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lastError = 'Não foi possível estruturar os dados enviados.';
+        continue;
+      }
+
+      return {
+        data: parsed as Record<string, unknown>,
+        model: payload.model || model,
+      };
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+      console.error(`[ai-api] OpenRouter ${model} error:`, err instanceof Error ? err.message : err);
+      lastError = isTimeout
+        ? 'Tempo limite excedido ao interpretar os dados.'
+        : 'Falha de conexão com o provedor gratuito. Tente novamente.';
+    }
+  }
+
+  return { error: lastError };
+}
+
 export async function handleAiRules(req: ApiRequest, res: ApiResponse) {
+  const startedAt = Date.now();
   if (req.method && req.method !== 'POST') {
     res.status(405).json({ error: 'Método não permitido.' });
     return;
@@ -417,109 +526,65 @@ export async function handleAiRules(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  const contentParts: Array<
-    | { type: 'text'; text: string }
-    | { type: 'image_url'; image_url: { url: string } }
-  > = [{ type: 'text', text: prompt }];
-
-  for (const imgUrl of images) {
-    contentParts.push({ type: 'image_url', image_url: { url: imgUrl } });
-  }
-
-  const modelsToTry =
-    images.length > 0
-      ? [
-          'google/gemma-4-26b-a4b-it:free',
-          'google/gemma-4-31b-it:free',
-          'nvidia/nemotron-3.5-super-vl:free',
-          'meta/muse-ember-1.1:free',
-          'openrouter/free',
-        ]
-      : [
-          'openrouter/free',
-          'nvidia/nemotron-3.5-lightning:free',
-          'google/gemma-4-26b-a4b-it:free',
-          'google/gemma-4-31b-it:free',
-        ];
-
   const instructionPrefix =
     'Instrução obrigatória: responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra.\n\n';
-  const userContent =
-    images.length > 0
-      ? [
-          { type: 'text' as const, text: instructionPrefix + prompt },
-          ...contentParts.slice(1),
-        ]
-      : instructionPrefix + prompt;
+  const totalDeadline = startedAt + 52000;
+  const textOnlyContent = instructionPrefix + prompt;
+  const hasExtractedDocText = prompt.includes('[PDF ') || prompt.includes('[Arquivo ');
 
-  const referer = getReferer();
   let lastError = geminiError || 'Não foi possível interpretar agora, tente novamente.';
-  const deadline = Date.now() + (images.length > 0 ? 25000 : 20000);
 
-  for (const model of modelsToTry) {
-    const remaining = deadline - Date.now();
-    if (remaining < 2000) break;
+  if (images.length > 0) {
+    const visionContent = [
+      { type: 'text' as const, text: textOnlyContent },
+      ...images.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
+    ];
+    const visionModels = [
+      'openrouter/free',
+      'google/gemma-4-31b-it:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+    ];
+    const visionBudgetEnd = hasExtractedDocText
+      ? Math.min(totalDeadline - 14000, Date.now() + 30000)
+      : totalDeadline;
 
-    try {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${openRouterKey}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': referer,
-          'X-Title': 'Escala de Funcionários',
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.1,
-          max_tokens: 8000,
-          messages: [{ role: 'user', content: userContent }],
-        }),
-        signal: AbortSignal.timeout(Math.min(images.length > 0 ? 25000 : 18000, remaining)),
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        lastError = `Erro ao interpretar (${response.status}): ${errText.slice(0, 120)}`;
-        continue;
-      }
-
-      const payload = (await response.json()) as {
-        choices?: Array<{
-          message?: {
-            content?: string | Array<{ type?: string; text?: string }>;
-          };
-        }>;
-      };
-      const msgContent = payload?.choices?.[0]?.message?.content;
-      const rawContent =
-        typeof msgContent === 'string'
-          ? msgContent
-          : Array.isArray(msgContent)
-            ? msgContent
-                .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-                .join('\n')
-            : '';
-      if (!rawContent.trim()) {
-        lastError = 'Resposta vazia ao interpretar os dados.';
-        continue;
-      }
-
-      const parsed = extractJsonObject(rawContent);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        lastError = 'Não foi possível estruturar os dados enviados.';
-        continue;
-      }
-
-      res.status(200).json({ data: parsed, model });
+    const visionResult = await tryOpenRouterModels({
+      apiKey: openRouterKey,
+      models: visionModels,
+      userContent: visionContent,
+      maxTokens: 8000,
+      deadline: Math.max(visionBudgetEnd, Date.now() + 12000),
+      perModelTimeoutMs: 18000,
+    });
+    if (visionResult.data) {
+      res.status(200).json({ data: visionResult.data, model: visionResult.model });
       return;
-    } catch (err) {
-      if (err instanceof Error && err.name === 'TimeoutError') {
-        lastError = 'Tempo limite excedido ao interpretar os dados.';
-      } else {
-        lastError = err instanceof Error ? err.message : 'Erro ao interpretar os dados.';
-      }
     }
+    if (visionResult.error) lastError = visionResult.error;
+  }
+
+  // Run text-only when there are no images OR as a fallback when PDF/spreadsheet text was already extracted
+  if (images.length === 0 || hasExtractedDocText) {
+    const textModels = [
+      'openrouter/free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'google/gemma-4-31b-it:free',
+    ];
+    const textResult = await tryOpenRouterModels({
+      apiKey: openRouterKey,
+      models: textModels,
+      userContent: textOnlyContent,
+      maxTokens: 8000,
+      deadline: Math.max(totalDeadline, Date.now() + 10000),
+      perModelTimeoutMs: 18000,
+    });
+    if (textResult.data) {
+      res.status(200).json({ data: textResult.data, model: textResult.model });
+      return;
+    }
+    if (textResult.error) lastError = textResult.error;
   }
 
   res.status(502).json({ error: lastError });
@@ -597,39 +662,17 @@ Regras da resposta:
   }
 
   if (openRouterKey) {
-    const referer = getReferer();
-    for (const model of ['openrouter/free', 'google/gemma-4-26b-a4b-it:free']) {
-      try {
-        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${openRouterKey}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': referer,
-            'X-Title': 'Escala de Funcionários',
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            max_tokens: 3000,
-            messages: [{ role: 'user', content: prompt }],
-          }),
-          signal: AbortSignal.timeout(18000),
-        });
-        if (!response.ok) continue;
-        const payload = (await response.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const raw = payload?.choices?.[0]?.message?.content || '';
-        if (!raw.trim()) continue;
-        const parsed = extractJsonObject(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          res.status(200).json({ data: parsed, model });
-          return;
-        }
-      } catch {
-        // try next
-      }
+    const result = await tryOpenRouterModels({
+      apiKey: openRouterKey,
+      models: ['openrouter/free', 'google/gemma-4-26b-a4b-it:free'],
+      userContent: prompt,
+      maxTokens: 3000,
+      deadline: Date.now() + 28000,
+      perModelTimeoutMs: 16000,
+    });
+    if (result.data) {
+      res.status(200).json({ data: result.data, model: result.model });
+      return;
     }
   }
 

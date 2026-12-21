@@ -8,6 +8,17 @@ import { createServer as createViteServer } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
+const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
+const GEMINI_SECONDARY_MODEL = 'gemini-3.5-flash-lite';
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' }, timeout: 65000 },
+  });
+}
 
 function getFirebaseApiKey(): string {
   try {
@@ -77,117 +88,89 @@ function parsePdfDataUrl(dataUrl: string): { mime_type: string; data: string } |
 }
 
 async function tryGeminiModel(
+  model: string,
+  thinkingLevel: 'minimal' | 'low' | 'medium',
   prompt: string,
   images: string[],
   documents: string[],
-): Promise<{ data?: Record<string, unknown>; error?: string }> {
-  const apiKey = (process.env.GOOGLE_GEMINI_API_KEY || '').trim();
-  if (!apiKey) return { error: 'GOOGLE_GEMINI_API_KEY não está configurada.' };
-  const parts: any[] = [{ text: prompt }];
-  for (const url of [...images, ...documents]) {
-    const match = url.match(/^data:([^;]+);base64,(.+)$/i);
-    if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+): Promise<{ data?: Record<string, unknown>; error?: string; rateLimited?: boolean }> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return { error: 'Chave Gemini não configurada.' };
   }
+
+  const parsedImages = images
+    .map(parseImageDataUrl)
+    .filter((x): x is { mime_type: string; data: string } => Boolean(x));
+  const parsedDocs = documents
+    .map(parsePdfDataUrl)
+    .filter((x): x is { mime_type: string; data: string } => Boolean(x));
+
+  const hasMedia = parsedImages.length > 0 || parsedDocs.length > 0;
+  const input = hasMedia
+    ? [
+        ...parsedDocs.map((doc) => ({
+          type: 'document' as const,
+          mime_type: doc.mime_type,
+          data: doc.data,
+        })),
+        ...parsedImages.map((img) => ({
+          type: 'image' as const,
+          mime_type: img.mime_type,
+          data: img.data,
+        })),
+        { type: 'text' as const, text: prompt },
+      ]
+    : prompt;
+
+  const isSecondary = model === GEMINI_SECONDARY_MODEL;
+  const timeoutMs = hasMedia ? (isSecondary ? 25000 : 56000) : isSecondary ? 15000 : 28000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
   try {
-    const ai = new GoogleGenAI({ apiKey });
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [{ role: 'user', parts }],
-        config: {
-          systemInstruction: 'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
-          responseMimeType: 'application/json',
-          temperature: 0.1,
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model,
+        input,
+        system_instruction:
+          'Você é um assistente especialista em escalas de trabalho. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Seja conciso e completo.',
+        generation_config: {
+          thinking_level: thinkingLevel,
         },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+        },
+        store: false,
       }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Tempo limite do Gemini (150s); acionando OpenRouter.')), 150000),
-      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Tempo limite ao interpretar os dados.')), timeoutMs);
+      }),
     ]);
-    const raw = response.text || '';
-    if (!raw.trim()) return { error: 'Resposta vazia do Gemini.' };
-    const parsed = extractJsonObject(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'Formato JSON inválido retornado pelo Gemini.' };
+
+    const rawText = interaction.output_text || '';
+    if (!rawText.trim()) {
+      return { error: 'Resposta vazia do modelo principal.' };
+    }
+
+    const parsed = extractJsonObject(rawText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { error: 'Formato JSON inválido retornado pelo modelo principal.' };
+    }
+
     return { data: parsed as Record<string, unknown> };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : 'Gemini indisponível.' };
+    const msg = err instanceof Error ? err.message : 'Modelo principal indisponível.';
+    const rateLimited = /429|rate limit|resource_exhausted|quota/i.test(msg);
+    return {
+      error: rateLimited
+        ? 'Limite temporário de leituras atingido. Aguarde alguns instantes e tente novamente.'
+        : msg,
+      rateLimited,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-}
-
-async function callPrimaryThenFallback(
-  prompt: string,
-  images: string[] = [],
-  documents: string[] = [],
-  maxTokens = 8000,
-): Promise<{ data?: Record<string, unknown>; model?: string; provider?: string; fallbackReason?: string; error?: string }> {
-  const primary = await tryGeminiModel(prompt, images, documents);
-  if (primary.data) return { data: primary.data, model: 'gemini-2.5-flash', provider: 'gemini' };
-  const fallback = await callOpenRouter(prompt, images, documents, maxTokens);
-  if (fallback.data) return {
-    data: fallback.data, model: fallback.model, provider: 'openrouter',
-    fallbackReason: primary.error || 'Gemini indisponível.',
-  };
-  return { error: `Gemini falhou: ${primary.error || 'erro desconhecido'}. OpenRouter também falhou: ${fallback.error || 'erro desconhecido'}.` };
-}
-
-async function callOpenRouter(
-  prompt: string,
-  images: string[] = [],
-  documents: string[] = [],
-  maxTokens = 8000,
-): Promise<{ data?: Record<string, unknown>; model?: string; error?: string }> {
-  const apiKey = (process.env.OPENROUTER_API_KEY || '').trim();
-  if (!apiKey) return { error: 'OPENROUTER_API_KEY não está configurada.' };
-  const hasMedia = images.length > 0 || documents.length > 0;
-  const models = hasMedia
-    ? ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'openrouter/free']
-    : ['openrouter/free', 'nvidia/nemotron-3.5-lightning:free', 'google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'];
-  const parts: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
-  images.forEach((url) => parts.push({ type: 'image_url', image_url: { url } }));
-  documents.forEach((url, i) => parts.push({ type: 'file', file: { filename: `documento-${i + 1}.pdf`, file_data: url } }));
-  const referer = (process.env.APP_URL || 'https://intelliscale-chi.vercel.app').trim();
-  let lastError = 'Nenhum modelo gratuito do OpenRouter respondeu.';
-  const deadline = Date.now() + 120000;
-  for (const model of models) {
-    const remaining = deadline - Date.now();
-    if (remaining < 1500) break;
-    try {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': referer,
-          'X-Title': 'IntelliScale - Escala de Funcionários',
-        },
-        body: JSON.stringify({
-          model, temperature: 0.1, max_tokens: maxTokens,
-          messages: [{ role: 'user', content: hasMedia ? parts : prompt }],
-        }),
-        signal: AbortSignal.timeout(Math.min(30000, remaining)),
-      });
-      if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        lastError = `OpenRouter (${response.status}): ${detail.slice(0, 220)}`;
-        continue;
-      }
-      const payload = await response.json() as {
-        choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
-      };
-      const value = payload.choices?.[0]?.message?.content;
-      const raw = typeof value === 'string' ? value : Array.isArray(value)
-        ? value.map((part) => part.text || '').join('\\n') : '';
-      if (!raw.trim()) { lastError = `Resposta vazia do modelo ${model}.`; continue; }
-      const parsed = extractJsonObject(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        lastError = `O modelo ${model} não retornou JSON válido.`; continue;
-      }
-      return { data: parsed as Record<string, unknown>, model };
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : 'Falha de comunicação com o OpenRouter.';
-    }
-  }
-  return { error: lastError };
 }
 
 export async function createApp() {
@@ -196,7 +179,11 @@ export async function createApp() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/config', (_req, res) => {
-    res.json({ aiConfigured: Boolean((process.env.GOOGLE_GEMINI_API_KEY || '').trim() || (process.env.OPENROUTER_API_KEY || '').trim()), primaryProvider: 'gemini', fallbackProvider: 'openrouter' });
+    const hasGemini = Boolean((process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim());
+    const hasOpenRouter = Boolean((process.env.OPENROUTER_API_KEY || '').trim());
+    res.json({
+      aiConfigured: hasGemini || hasOpenRouter,
+    });
   });
 
   app.post('/api/ai-rules', async (req, res) => {
@@ -207,30 +194,188 @@ export async function createApp() {
       res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
       return;
     }
+
+    const geminiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+    const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+    if (!geminiKey && !openRouterKey) {
+      res.status(503).json({
+        error: 'Nenhum provedor de interpretação configurado no servidor.',
+      });
+      return;
+    }
+
     const body = req.body as { prompt?: unknown; images?: unknown; documents?: unknown };
     const prompt = typeof body?.prompt === 'string' ? body.prompt.slice(0, 45000) : '';
-    const images = Array.isArray(body?.images)
-      ? body.images.filter((x): x is string => typeof x === 'string' && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(x)).slice(0, 3)
-      : [];
-    const documents = Array.isArray(body?.documents)
-      ? body.documents.filter((x): x is string => typeof x === 'string' && /^data:application\/pdf;base64,/i.test(x)).slice(0, 2)
-      : [];
+    const rawImages = Array.isArray(body?.images) ? body.images : [];
+    const images = rawImages
+      .filter(
+        (x): x is string =>
+          typeof x === 'string' && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(x),
+      )
+      .slice(0, 3);
+    const rawDocs = Array.isArray(body?.documents) ? body.documents : [];
+    const documents = rawDocs
+      .filter(
+        (x): x is string =>
+          typeof x === 'string' && /^data:application\/pdf;base64,/i.test(x),
+      )
+      .slice(0, 2);
+
     if (!prompt.trim() && images.length === 0 && documents.length === 0) {
       res.status(400).json({ error: 'Envie texto, PDF ou imagens para interpretar.' });
       return;
     }
-    const result = await callPrimaryThenFallback(
-      'Responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra. Você é especialista em escalas de trabalho.\\n\\n' + prompt,
-      images,
-      documents,
-      8000,
-    );
-    if (!result.data) {
-      console.error('[ai-rules] interpretação falhou', { error: result.error || 'erro desconhecido', imageCount: images.length, documentCount: documents.length, promptLength: prompt.length });
-      res.status(502).json({ error: result.error || 'Não foi possível interpretar os dados.' });
+
+    // 1. Primary: gemini-4-hydrogen (low thinking) for accurate reading of any schedule format, with gemini-3.5-flash-lite secondary
+    let geminiError = '';
+    if (geminiKey) {
+      const hasAttachmentMedia = images.length > 0 || documents.length > 0;
+      const primary = await tryGeminiModel(
+        GEMINI_PRIMARY_MODEL,
+        hasAttachmentMedia ? 'medium' : 'low',
+        prompt,
+        images,
+        documents,
+      );
+      if (primary.data) {
+        res.json({ data: primary.data, model: GEMINI_PRIMARY_MODEL });
+        return;
+      }
+      geminiError = primary.error || 'Modelo principal indisponível.';
+
+      const secondary = await tryGeminiModel(
+        GEMINI_SECONDARY_MODEL,
+        'minimal',
+        prompt,
+        images,
+        documents,
+      );
+      if (secondary.data) {
+        res.json({ data: secondary.data, model: GEMINI_SECONDARY_MODEL });
+        return;
+      }
+      geminiError = secondary.error || geminiError;
+    }
+
+    // 2. Fallback only if Gemini is unavailable/failed: OpenRouter free
+    if (!openRouterKey) {
+      res.status(502).json({
+        error: geminiError || 'Não foi possível interpretar agora, tente novamente.',
+      });
       return;
     }
-    res.json({ data: result.data, model: result.model, provider: result.provider, fallbackReason: result.fallbackReason });
+
+    const contentParts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image_url'; image_url: { url: string } }
+    > = [{ type: 'text', text: prompt }];
+
+    for (const imgUrl of images) {
+      contentParts.push({ type: 'image_url', image_url: { url: imgUrl } });
+    }
+
+    const modelsToTry =
+      images.length > 0
+        ? [
+            'google/gemma-4-26b-a4b-it:free',
+            'google/gemma-4-31b-it:free',
+            'nvidia/nemotron-3.5-super-vl:free',
+            'meta/muse-ember-1.1:free',
+            'openrouter/free',
+          ]
+        : [
+            'openrouter/free',
+            'nvidia/nemotron-3.5-lightning:free',
+            'google/gemma-4-26b-a4b-it:free',
+            'google/gemma-4-31b-it:free',
+          ];
+
+    const instructionPrefix =
+      'Instrução obrigatória: responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra.\n\n';
+    const userContent =
+      images.length > 0
+        ? [
+            { type: 'text' as const, text: instructionPrefix + prompt },
+            ...contentParts.slice(1),
+          ]
+        : instructionPrefix + prompt;
+
+    const referer = (process.env.APP_URL || 'http://localhost:3000').trim();
+    let lastError = geminiError || 'Não foi possível interpretar agora, tente novamente.';
+    const deadline = Date.now() + (images.length > 0 ? 25000 : 20000);
+
+    for (const model of modelsToTry) {
+      const remaining = deadline - Date.now();
+      if (remaining < 2000) break;
+
+      try {
+        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${openRouterKey}`,
+            'Content-Type': 'application/json',
+            'HTTP-Referer': referer,
+            'X-Title': 'Escala de Funcionários',
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            max_tokens: 8000,
+            messages: [
+              {
+                role: 'user',
+                content: userContent,
+              },
+            ],
+          }),
+          signal: AbortSignal.timeout(Math.min(images.length > 0 ? 25000 : 18000, remaining)),
+        });
+
+        if (!response.ok) {
+          const errText = await response.text().catch(() => '');
+          lastError = `Erro ao interpretar (${response.status}): ${errText.slice(0, 120)}`;
+          continue;
+        }
+
+        const payload = (await response.json()) as {
+          choices?: Array<{
+            message?: {
+              content?: string | Array<{ type?: string; text?: string }>;
+            };
+          }>;
+        };
+        const msgContent = payload?.choices?.[0]?.message?.content;
+        const rawContent =
+          typeof msgContent === 'string'
+            ? msgContent
+            : Array.isArray(msgContent)
+              ? msgContent
+                  .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+                  .join('\n')
+              : '';
+        if (!rawContent.trim()) {
+          lastError = 'Resposta vazia ao interpretar os dados.';
+          continue;
+        }
+
+        const parsed = extractJsonObject(rawContent);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          lastError = 'Não foi possível estruturar os dados enviados.';
+          continue;
+        }
+
+        res.json({ data: parsed, model });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'TimeoutError') {
+          lastError = 'Tempo limite excedido ao interpretar os dados.';
+        } else {
+          lastError = err instanceof Error ? err.message : 'Erro ao interpretar os dados.';
+        }
+      }
+    }
+
+    res.status(502).json({ error: lastError });
   });
 
   app.post('/api/ai-issues', async (req, res) => {
@@ -241,37 +386,105 @@ export async function createApp() {
       res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
       return;
     }
-    const body = req.body as { scaleName?: unknown; ym?: unknown; rulesText?: unknown; issues?: unknown };
+
+    const body = req.body as {
+      scaleName?: unknown;
+      ym?: unknown;
+      rulesText?: unknown;
+      issues?: unknown;
+    };
     const scaleName = typeof body?.scaleName === 'string' ? body.scaleName.slice(0, 80) : 'Escala';
     const ym = typeof body?.ym === 'string' ? body.ym.slice(0, 12) : '';
     const rulesText = typeof body?.rulesText === 'string' ? body.rulesText.slice(0, 1500) : '';
     const issues = Array.isArray(body?.issues) ? body.issues.slice(0, 60) : [];
+
     if (issues.length === 0) {
       res.json({ data: { summary: 'Nenhuma falta ou conflito encontrado.', items: [] } });
       return;
     }
-    const prompt = `Você é um analista de escalas de trabalho. Analise as faltas, desvios de cobertura e conflitos na escala "${scaleName}" (${ym}) e explique cada ponto em português do Brasil.
 
-Regras escritas pelo usuário:
-${rulesText || '(nenhuma regra escrita informada)'}
-
-Faltas e conflitos detectados:
-${JSON.stringify(issues)}
-
-Responda EXCLUSIVAMENTE com JSON válido:
-{
-  "summary": "Resumo claro em 1 ou 2 frases.",
-  "items": [
-    { "title": "Título curto com dia e problema", "detail": "Explicação citando nomes e quantidades exatas.", "suggestion": "Sugestão prática de ajuste." }
-  ]
-}
-Não invente dias, números ou nomes. Não omita conflitos importantes.`;
-    const result = await callPrimaryThenFallback(prompt, [], [], 3500);
-    if (!result.data) {
-      res.status(502).json({ error: result.error || 'Não foi possível detalhar as faltas agora.' });
+    const geminiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+    const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+    if (!geminiKey && !openRouterKey) {
+      res.status(503).json({ error: 'Serviço de análise não configurado.' });
       return;
     }
-    res.json({ data: result.data, model: result.model, provider: result.provider, fallbackReason: result.fallbackReason });
+
+    const prompt = `Você é um analista de escalas de trabalho. Analise a lista objetiva de faltas, desvios de cobertura e conflitos detectados na escala "${scaleName}" (${ym}) e explique cada ponto de forma clara, direta e prática em português do Brasil para o gestor.
+
+Regras escritas pelo usuário (contexto):
+${rulesText || '(nenhuma regra escrita informada)'}
+
+Faltas e conflitos detectados (dados exatos):
+${JSON.stringify(issues)}
+
+Responda EXCLUSIVAMENTE com um objeto JSON válido neste formato:
+{
+  "summary": "Resumo claro em 1 ou 2 frases sobre o total e os principais pontos da escala.",
+  "items": [
+    {
+      "title": "Título curto com o(s) dia(s) e o problema (ex.: Dia 14 (Dom) · Mesma seção folgando juntos)",
+      "detail": "Explicação clara citando nomes exatos, horários/turnos ou quantidades encontradas vs mínimo esperado.",
+      "suggestion": "Sugestão prática curta de ajuste manual (ex.: trocar a folga de Fulano para o dia 15)."
+    }
+  ]
+}
+Regras da resposta:
+- Agrupe ocorrências repetidas do mesmo tipo quando fizer sentido (ex.: dias seguidos ou lista de dias no mesmo horário), sem omitir nenhum funcionário ou conflito importante.
+- Nunca invente dias, números ou nomes que não estejam nos dados.
+- Nunca use termos técnicos de programação ou nomes de campos internos.`;
+
+    if (geminiKey) {
+      const primary = await tryGeminiModel(GEMINI_PRIMARY_MODEL, 'low', prompt, [], []);
+      if (primary.data) {
+        res.json({ data: primary.data, model: GEMINI_PRIMARY_MODEL });
+        return;
+      }
+      const secondary = await tryGeminiModel(GEMINI_SECONDARY_MODEL, 'minimal', prompt, [], []);
+      if (secondary.data) {
+        res.json({ data: secondary.data, model: GEMINI_SECONDARY_MODEL });
+        return;
+      }
+    }
+
+    if (openRouterKey) {
+      const referer = (process.env.APP_URL || 'http://localhost:3000').trim();
+      for (const model of ['openrouter/free', 'google/gemma-4-26b-a4b-it:free']) {
+        try {
+          const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${openRouterKey}`,
+              'Content-Type': 'application/json',
+              'HTTP-Referer': referer,
+              'X-Title': 'Escala de Funcionários',
+            },
+            body: JSON.stringify({
+              model,
+              temperature: 0.1,
+              max_tokens: 3000,
+              messages: [{ role: 'user', content: prompt }],
+            }),
+            signal: AbortSignal.timeout(18000),
+          });
+          if (!response.ok) continue;
+          const payload = (await response.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const raw = payload?.choices?.[0]?.message?.content || '';
+          if (!raw.trim()) continue;
+          const parsed = extractJsonObject(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            res.json({ data: parsed, model });
+            return;
+          }
+        } catch {
+          // try next
+        }
+      }
+    }
+
+    res.status(502).json({ error: 'Não foi possível detalhar as faltas agora.' });
   });
 
   if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
@@ -296,7 +509,7 @@ Não invente dias, números ou nomes. Não omita conflitos importantes.`;
 if (!process.env.VERCEL) {
   createApp().then((app) => {
     app.listen(PORT, '0.0.0.0', () => {
-      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: Gemini 2.5 Flash -> OpenRouter fallback`);
+      console.log(`[Escala de Funcionários v1.0.0] Server running on http://localhost:${PORT} | AI Models: ${GEMINI_PRIMARY_MODEL}, ${GEMINI_SECONDARY_MODEL} | SDK: @google/genai v2.4.0`);
     });
   });
 }

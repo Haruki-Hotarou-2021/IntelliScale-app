@@ -8,8 +8,8 @@ import { createServer as createViteServer } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
-const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
-const GEMINI_SECONDARY_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_PRIMARY_MODEL = 'gemini-2.5-flash';
+const GEMINI_SECONDARY_MODEL = 'gemini-2.5-flash-lite';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();

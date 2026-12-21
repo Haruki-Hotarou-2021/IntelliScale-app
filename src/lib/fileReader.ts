@@ -204,7 +204,7 @@ async function extractPdfRawContent(file: File): Promise<{
       if (!ctx) throw new Error('Canvas 2D indisponível no navegador.');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport: v }).promise;
+      await page.render({ canvasContext: ctx, viewport: v, canvas }).promise;
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.68));
       if (!blob) throw new Error('Não foi possível comprimir a página do PDF.');
       renderedImages.push(await blobToDataUrl(blob));

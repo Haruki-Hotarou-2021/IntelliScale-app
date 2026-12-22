@@ -330,7 +330,13 @@ export async function handleConfig(req: ApiRequest, res: ApiResponse) {
     models: hasGemini
       ? [GEMINI_PRIMARY_MODEL, GEMINI_SECONDARY_MODEL]
       : hasOpenRouter
-        ? [customOrModel || 'openrouter/free']
+        ? customOrModel
+          ? [customOrModel]
+          : [
+              'google/gemma-4-31b-it:free',
+              'recursive/flint-v1.1:free',
+              'prime-intellect/intellect-4:free',
+            ]
         : [],
   });
 }
@@ -596,20 +602,24 @@ export async function handleAiRules(req: ApiRequest, res: ApiResponse) {
 
   const textModels = [
     customOrModel,
-    'openrouter/free',
-    'nvidia/nemotron-3.5-lightning:free',
+    'google/gemma-4-31b-it:free',
+    'recursive/flint-v1.1:free',
+    'prime-intellect/intellect-4:free',
   ].filter(Boolean);
+
+  const secondaryTextModels = ['z-ai/glm-5.3:free'];
 
   const visionModels = [
     customOrModel,
+    'google/gemma-4-31b-it:free',
+    'google/gemma-4-26b-a4b-it:free',
     'openrouter/free',
-    'nvidia/nemotron-3.5-super-vl:free',
   ].filter(Boolean);
 
   let lastError = geminiError || 'Não foi possível interpretar agora, tente novamente.';
   let stopRetrying = false;
 
-  // Prefer extracted PDF/spreadsheet text first (1 request total, avoids vision safety/rate-limit failures).
+  // Prefer extracted PDF/spreadsheet text first across 3 independent non-NVIDIA providers in 1 request.
   if (images.length === 0 || hasSubstantialDocText) {
     const textResult = await callOpenRouter({
       apiKey: openRouterKey,
@@ -624,10 +634,27 @@ export async function handleAiRules(req: ApiRequest, res: ApiResponse) {
     }
     if (textResult.error) lastError = textResult.error;
     stopRetrying = Boolean(textResult.stopRetrying);
+
+    // If all 3 primary non-NVIDIA providers failed (and not due to 429/quota/auth), try a 4th independent provider.
+    if (!stopRetrying && totalDeadline - Date.now() > 6000) {
+      const backupTextResult = await callOpenRouter({
+        apiKey: openRouterKey,
+        models: secondaryTextModels,
+        userContent: textOnlyContent,
+        maxTokens: 8000,
+        timeoutMs: Math.min(20000, totalDeadline - Date.now()),
+      });
+      if (backupTextResult.data) {
+        res.status(200).json({ data: backupTextResult.data, model: backupTextResult.model });
+        return;
+      }
+      if (backupTextResult.error) lastError = backupTextResult.error;
+      stopRetrying = Boolean(backupTextResult.stopRetrying);
+    }
   }
 
-  // Try vision only when no substantial text was extracted OR text-only failed without hitting a hard account limit.
-  if (!stopRetrying && images.length > 0 && totalDeadline - Date.now() > 6000) {
+  // Only send image payloads to vision models when no substantial PDF/spreadsheet text was extracted.
+  if (!stopRetrying && !hasSubstantialDocText && images.length > 0 && totalDeadline - Date.now() > 6000) {
     const visionContent = [
       { type: 'text' as const, text: textOnlyContent },
       ...images.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
@@ -724,7 +751,12 @@ Regras da resposta:
     const customOrModel = getOpenRouterCustomModel();
     const result = await callOpenRouter({
       apiKey: openRouterKey,
-      models: [customOrModel, 'openrouter/free', 'nvidia/nemotron-3.5-lightning:free'],
+      models: [
+        customOrModel,
+        'google/gemma-4-26b-a4b-it:free',
+        'recursive/flint-v1.1:free',
+        'prime-intellect/intellect-4:free',
+      ],
       userContent: prompt,
       maxTokens: 3000,
       timeoutMs: 28000,

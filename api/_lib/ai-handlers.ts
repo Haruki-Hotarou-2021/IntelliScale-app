@@ -301,10 +301,16 @@ async function tryGeminiModel(
     const msg = err instanceof Error ? err.message : 'Modelo principal indisponível.';
     console.error(`[ai-api] Gemini model ${model} failed:`, msg);
     const rateLimited = /429|rate limit|resource_exhausted|quota/i.test(msg);
+    const authError = /401|403|api[_\s-]?key[_\s-]?invalid|permission_denied|unauthenticated/i.test(msg);
+    const formatted = authError
+      ? 'Chave GEMINI_API_KEY inválida ou sem permissão. Verifique a variável na Vercel.'
+      : rateLimited
+        ? 'Limite temporário da API do Gemini atingido (429). Aguarde alguns instantes e tente novamente.'
+        : /tempo limite|timeout|deadline/i.test(msg)
+          ? 'Tempo limite excedido ao interpretar o arquivo com o Gemini.'
+          : msg;
     return {
-      error: rateLimited
-        ? 'Limite temporário de leituras atingido. Aguarde alguns instantes e tente novamente.'
-        : msg,
+      error: formatted,
       rateLimited,
     };
   } finally {
@@ -326,6 +332,8 @@ export async function handleConfig(req: ApiRequest, res: ApiResponse) {
   const customOrModel = getOpenRouterCustomModel();
   res.status(200).json({
     aiConfigured: hasGemini || hasOpenRouter,
+    fileAiConfigured: hasGemini,
+    textAiConfigured: hasGemini || hasOpenRouter,
     provider: hasGemini ? 'gemini' : hasOpenRouter ? 'openrouter' : 'none',
     models: hasGemini
       ? [GEMINI_PRIMARY_MODEL, GEMINI_SECONDARY_MODEL]
@@ -552,36 +560,62 @@ export async function handleAiRules(req: ApiRequest, res: ApiResponse) {
   }
 
   const hasAttachmentMedia = images.length > 0 || documents.length > 0;
+  const hasFileInPrompt = /\[(?:PDF|Arquivo) /.test(prompt);
+  const hasFileUpload = Boolean(body?.hasFiles) || hasAttachmentMedia || hasFileInPrompt;
+  const totalDeadline = startedAt + 54000;
   let geminiError = '';
 
+  // File uploads (PDFs, images, spreadsheets) must always use the Gemini API (never OpenRouter free tier).
+  if (hasFileUpload && !geminiKey) {
+    res.status(503).json({
+      error:
+        'Para interpretar arquivos (PDF, imagem ou planilha) na Vercel, configure a variável GEMINI_API_KEY nas variáveis de ambiente da Vercel e faça um novo deploy.',
+    });
+    return;
+  }
+
   if (geminiKey) {
+    const primaryTimeout = Math.max(
+      10000,
+      Math.min(hasAttachmentMedia ? 34000 : 25000, totalDeadline - Date.now() - 12000),
+    );
     const primary = await tryGeminiModel(
       GEMINI_PRIMARY_MODEL,
       hasAttachmentMedia ? 'medium' : 'low',
       prompt,
       images,
       documents,
-      hasAttachmentMedia ? 38000 : 25000,
+      primaryTimeout,
     );
     if (primary.data) {
       res.status(200).json({ data: primary.data, model: GEMINI_PRIMARY_MODEL });
       return;
     }
-    geminiError = primary.error || 'Modelo principal indisponível.';
+    geminiError = primary.error || 'Modelo principal do Gemini indisponível.';
 
-    const secondary = await tryGeminiModel(
-      GEMINI_SECONDARY_MODEL,
-      'minimal',
-      prompt,
-      images,
-      documents,
-      hasAttachmentMedia ? 18000 : 15000,
-    );
-    if (secondary.data) {
-      res.status(200).json({ data: secondary.data, model: GEMINI_SECONDARY_MODEL });
-      return;
+    const remainingForSecondary = totalDeadline - Date.now();
+    if (remainingForSecondary > 6000) {
+      const secondary = await tryGeminiModel(
+        GEMINI_SECONDARY_MODEL,
+        'minimal',
+        prompt,
+        images,
+        documents,
+        Math.min(hasAttachmentMedia ? 18000 : 15000, remainingForSecondary),
+      );
+      if (secondary.data) {
+        res.status(200).json({ data: secondary.data, model: GEMINI_SECONDARY_MODEL });
+        return;
+      }
+      geminiError = secondary.error || geminiError;
     }
-    geminiError = secondary.error || geminiError;
+  }
+
+  if (hasFileUpload) {
+    res.status(502).json({
+      error: geminiError || 'Não foi possível interpretar o arquivo com a API do Gemini agora. Tente novamente.',
+    });
+    return;
   }
 
   if (!openRouterKey) {
@@ -593,12 +627,8 @@ export async function handleAiRules(req: ApiRequest, res: ApiResponse) {
 
   const instructionPrefix =
     'Instrução obrigatória: responda EXCLUSIVAMENTE com um objeto JSON válido, sem markdown ou texto extra.\n\n';
-  const totalDeadline = startedAt + 52000;
   const textOnlyContent = instructionPrefix + prompt;
   const customOrModel = getOpenRouterCustomModel();
-
-  const docHeaderMatch = prompt.match(/\[(?:PDF|Arquivo) [^\]]+\]\s*([\s\S]{120,})/);
-  const hasSubstantialDocText = Boolean(docHeaderMatch);
 
   const textModels = [
     customOrModel,
@@ -609,68 +639,37 @@ export async function handleAiRules(req: ApiRequest, res: ApiResponse) {
 
   const secondaryTextModels = ['z-ai/glm-5.3:free'];
 
-  const visionModels = [
-    customOrModel,
-    'google/gemma-4-31b-it:free',
-    'google/gemma-4-26b-a4b-it:free',
-    'openrouter/free',
-  ].filter(Boolean);
-
   let lastError = geminiError || 'Não foi possível interpretar agora, tente novamente.';
   let stopRetrying = false;
 
-  // Prefer extracted PDF/spreadsheet text first across 3 independent non-NVIDIA providers in 1 request.
-  if (images.length === 0 || hasSubstantialDocText) {
-    const textResult = await callOpenRouter({
+  // Text-only rules can use any configured provider (Gemini tried above, OpenRouter fallback here).
+  const textResult = await callOpenRouter({
+    apiKey: openRouterKey,
+    models: textModels,
+    userContent: textOnlyContent,
+    maxTokens: 8000,
+    timeoutMs: Math.max(8000, Math.min(35000, totalDeadline - Date.now())),
+  });
+  if (textResult.data) {
+    res.status(200).json({ data: textResult.data, model: textResult.model });
+    return;
+  }
+  if (textResult.error) lastError = textResult.error;
+  stopRetrying = Boolean(textResult.stopRetrying);
+
+  if (!stopRetrying && totalDeadline - Date.now() > 6000) {
+    const backupTextResult = await callOpenRouter({
       apiKey: openRouterKey,
-      models: textModels,
+      models: secondaryTextModels,
       userContent: textOnlyContent,
       maxTokens: 8000,
-      timeoutMs: Math.min(35000, totalDeadline - Date.now()),
+      timeoutMs: Math.min(20000, totalDeadline - Date.now()),
     });
-    if (textResult.data) {
-      res.status(200).json({ data: textResult.data, model: textResult.model });
+    if (backupTextResult.data) {
+      res.status(200).json({ data: backupTextResult.data, model: backupTextResult.model });
       return;
     }
-    if (textResult.error) lastError = textResult.error;
-    stopRetrying = Boolean(textResult.stopRetrying);
-
-    // If all 3 primary non-NVIDIA providers failed (and not due to 429/quota/auth), try a 4th independent provider.
-    if (!stopRetrying && totalDeadline - Date.now() > 6000) {
-      const backupTextResult = await callOpenRouter({
-        apiKey: openRouterKey,
-        models: secondaryTextModels,
-        userContent: textOnlyContent,
-        maxTokens: 8000,
-        timeoutMs: Math.min(20000, totalDeadline - Date.now()),
-      });
-      if (backupTextResult.data) {
-        res.status(200).json({ data: backupTextResult.data, model: backupTextResult.model });
-        return;
-      }
-      if (backupTextResult.error) lastError = backupTextResult.error;
-      stopRetrying = Boolean(backupTextResult.stopRetrying);
-    }
-  }
-
-  // Only send image payloads to vision models when no substantial PDF/spreadsheet text was extracted.
-  if (!stopRetrying && !hasSubstantialDocText && images.length > 0 && totalDeadline - Date.now() > 6000) {
-    const visionContent = [
-      { type: 'text' as const, text: textOnlyContent },
-      ...images.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
-    ];
-    const visionResult = await callOpenRouter({
-      apiKey: openRouterKey,
-      models: visionModels,
-      userContent: visionContent,
-      maxTokens: 8000,
-      timeoutMs: Math.min(35000, totalDeadline - Date.now()),
-    });
-    if (visionResult.data) {
-      res.status(200).json({ data: visionResult.data, model: visionResult.model });
-      return;
-    }
-    if (visionResult.error) lastError = visionResult.error;
+    if (backupTextResult.error) lastError = backupTextResult.error;
   }
 
   res.status(502).json({ error: lastError });

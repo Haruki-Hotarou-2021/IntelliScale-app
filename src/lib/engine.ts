@@ -1823,7 +1823,12 @@ ${body}`;
           'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
-        body: JSON.stringify({ prompt, images: imageDataUrls, documents: documentDataUrls }),
+        body: JSON.stringify({
+          prompt,
+          images: imageDataUrls,
+          documents: documentDataUrls,
+          hasFiles: files.length > 0,
+        }),
         signal: controller.signal,
       });
 
